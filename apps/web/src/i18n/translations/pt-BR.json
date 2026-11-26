@@ -12993,5 +12993,24 @@
       "v": "v"
     },
     " mais em Itens vinculados"
-  ]
+  ],
+  "686bc08a6e1098d6": "Esgotado",
+  "605d662fa8b3a47a": "Disponível",
+  "0f088414810babb2": "Baixo",
+  "097f9e96fdda32fc": "5 horas",
+  "6b20461acf2eb7ff": "Semanal",
+  "ed067cc9ecb22d16": "Indisponível",
+  "527e9fefa1fcd506": "{count, plural, =1 {1 conta} other {{count} contas}}",
+  "02ebc367ae90964f": [
+    "Verificado ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "b0537628ad92ed53": "Ainda não verificado",
+  "2abbdb750d966af2": "Clique em atualizar para carregar os limites desta conta.",
+  "70de79bc45c9f94a": "Sob demanda · cache de 30 minutos",
+  "a435e35b0a8cccf7": "Parcialmente esgotado"
 }
