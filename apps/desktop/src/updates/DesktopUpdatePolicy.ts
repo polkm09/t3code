@@ -21,7 +21,7 @@ export interface UpdatePolicy {
   readonly mode: ManagedUpdatesMode;
   readonly feedUrl: string | undefined;
   readonly allowNightly: boolean;
-  /** Why the updater is restricted, shown in place of update actions; `null` when unmanaged. */
+  /** Why the updater is restricted, shown in place of update actions; `null` when unrestricted. */
   readonly message: string | null;
 }
 
@@ -30,10 +30,10 @@ export class DesktopUpdatePolicy extends Context.Service<DesktopUpdatePolicy, Up
 ) {}
 
 export const unmanagedUpdatePolicy: UpdatePolicy = {
-  mode: "auto",
+  mode: "off",
   feedUrl: undefined,
-  allowNightly: true,
-  message: null,
+  allowNightly: false,
+  message: "Automatic updates are disabled in this build.",
 };
 
 function resolveUpdatePolicy(document: ManagedPolicyDocument | undefined): UpdatePolicy {
@@ -56,7 +56,7 @@ const make = Effect.gen(function* () {
       policy: resolveUpdatePolicy(found?.document),
     })),
     Effect.tap(({ source, policy }) =>
-      policy.message === null
+      policy === unmanagedUpdatePolicy
         ? Effect.void
         : logInfo("managed policy restricts updates", {
             source,

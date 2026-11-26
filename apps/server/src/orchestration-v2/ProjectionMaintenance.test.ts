@@ -456,49 +456,104 @@ const searchMatches = (text: string) =>
     `,
   ).pipe(Effect.map((rows) => rows[0]?.count ?? 0));
 
-it.effect("a deleted thread keeps only its tombstone", () =>
+// Every table the purge empties for a thread; none may keep a row once it finishes.
+const threadRecordCount = (threadId: ThreadId) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.forEach(
+      [
+        ...ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES,
+        "orchestration_v2_effect_outbox",
+        "orchestration_v2_legacy_imports",
+        "projection_threads",
+        "orchestration_v2_projection_threads",
+      ],
+      (table) =>
+        sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
+        `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
+    ).pipe(
+      Effect.flatMap((counts) =>
+        sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM orchestration_events WHERE stream_id = ${threadId}
+        `.pipe(
+          Effect.map(
+            (rows) => (rows[0]?.count ?? 0) + counts.reduce((sum, count) => sum + count, 0),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const threadRowCount = (threadId: ThreadId) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+    `,
+  ).pipe(Effect.map((rows) => rows[0]?.count ?? 0));
+
+const insertEffect = (
+  effectId: string,
+  threadId: ThreadId,
+  effectType: string,
+  status: string,
+  lastError: string | null = null,
+) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status,
+        available_at, created_at, updated_at, last_error
+      ) VALUES (
+        ${effectId}, ${`command:${effectId}`}, ${threadId}, ${effectType},
+        ${JSON.stringify({ type: effectType })}, ${status}, '2026-11-01T00:00:00.000Z',
+        '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', ${lastError}
+      )
+    `,
+  );
+
+it.effect("a deleted thread is removed from every table", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
     const deleted = makeThread(ThreadId.make("thread:purge-deleted"), now);
     const live = makeThread(ThreadId.make("thread:purge-live"), now);
     yield* writeThread(deleted, now);
     yield* writeThread(live, now);
+    // An imported legacy thread also has its v1 row and import record.
+    yield* sql`
+      INSERT INTO projection_threads (
+        thread_id, project_id, title, model_selection_json, runtime_mode,
+        interaction_mode, created_at, updated_at
+      ) VALUES (
+        ${deleted.id}, ${deleted.projectId}, ${deleted.title},
+        '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
+        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+      )
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_legacy_imports (
+        thread_id, source_updated_at, shell_imported_at, transcript_imported_at
+      ) VALUES (
+        ${deleted.id}, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
+      )
+    `;
+    yield* insertEffect("effect:purge-settled", deleted.id, "terminal.cleanup", "succeeded");
+    yield* insertEffect("effect:purge-failed", deleted.id, "terminal.cleanup", "failed", "boom");
     const liveProjection = yield* projections.getThreadProjection(live.id);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 1);
 
     yield* deleteThread(deleted, now);
     assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
 
-    assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.equal(yield* threadRecordCount(deleted.id), 0);
+    assert.deepEqual(yield* remainingEventIds(deleted.id), []);
     assert.equal(yield* searchMatches("secret in thread:purge-deleted"), 0);
-    assert.deepEqual(yield* remainingEventIds(deleted.id), [
-      "event:purge:thread:purge-deleted",
-      "event:purge:thread:purge-deleted:deleted",
-    ]);
-    const tombstone = yield* Effect.flatMap(
-      SqlClient.SqlClient,
-      (sql) => sql<{ readonly deleted_at: string | null; readonly title: string }>`
-        SELECT deleted_at, title FROM orchestration_v2_projection_threads
-        WHERE thread_id = ${deleted.id}
-      `,
-    );
-    assert.isNotNull(tombstone[0]?.deleted_at ?? null);
-    assert.equal(tombstone[0]?.title, ProjectionMaintenance.DELETED_THREAD_TITLE);
-    const leaked = yield* Effect.flatMap(
-      SqlClient.SqlClient,
-      (sql) => sql<{ readonly count: number }>`
-        SELECT
-          (SELECT COUNT(*) FROM orchestration_events
-            WHERE stream_id = ${deleted.id} AND payload_json LIKE ${`%${deleted.title}%`})
-          + (SELECT COUNT(*) FROM orchestration_v2_projection_threads
-            WHERE thread_id = ${deleted.id} AND payload_json LIKE ${`%${deleted.title}%`})
-          AS count
-      `,
-    );
-    assert.equal(leaked[0]?.count, 0);
     assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
+    assert.isAbove(yield* threadRecordCount(live.id), 0);
     assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -518,127 +573,79 @@ it.effect("a deleted run-fork source stays until its last live fork is deleted",
     yield* deleteThread(source, now);
     assert.equal(yield* maintenance.purgeDeletedThread(source.id), 0);
     assert.isAbove(yield* contentRowCount(source.id), 0);
+    assert.equal(yield* threadRowCount(source.id), 1);
+    // The sweep respects the live fork too.
+    yield* maintenance.pruneEventStore();
+    assert.isAbove(yield* contentRowCount(source.id), 0);
 
     yield* deleteThread(fork, now);
     yield* maintenance.purgeDeletedThread(fork.id);
-    assert.equal(yield* contentRowCount(source.id), 0);
-    assert.equal(yield* contentRowCount(fork.id), 0);
+    assert.equal(yield* threadRecordCount(source.id), 0);
+    assert.equal(yield* threadRecordCount(fork.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("the maintenance pass purges threads deleted before purging existed", () =>
+it.effect("the maintenance pass removes deleted threads and earlier tombstones", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
     const deleted = makeThread(ThreadId.make("thread:purge-backfill"), now);
-    // Renamed to the placeholder before deletion; its first title is still on record.
-    const renamed = makeThread(ThreadId.make("thread:purge-renamed"), now);
+    // What earlier builds left behind: a titled-over row with only its created and deleted events.
+    const tombstone = {
+      ...makeThread(ThreadId.make("thread:purge-tombstone"), now),
+      title: "Deleted thread",
+    };
     yield* Effect.flatMap(EventSink.EventSinkV2, (sink) =>
       sink.write({
-        events: [{ ...threadCreated(renamed, now), id: EventId.make("event:purge:renamed") }],
+        events: [{ ...threadCreated(tombstone, now), id: EventId.make("event:purge:tombstone") }],
       }),
     );
-    yield* deleteThread({ ...renamed, title: ProjectionMaintenance.DELETED_THREAD_TITLE }, now);
+    yield* deleteThread(tombstone, now);
     yield* writeThread(deleted, now);
     yield* deleteThread(deleted, now);
-    // A late transcript import leaves a content event as the stream head.
-    const sink = yield* EventSink.EventSinkV2;
-    yield* sink.write({
-      events: [itemEvent(deleted.id, now, itemSpecs[1], 0, "event:purge:late-item")],
-    });
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`
-      INSERT INTO orchestration_v2_effect_outbox (
-        effect_id, command_id, thread_id, effect_type, payload_json, status,
-        available_at, created_at, updated_at
-      ) VALUES (
-        'effect:purge-backfill', 'command:purge-backfill', ${deleted.id}, 'terminal.cleanup',
-        '{"type":"terminal.cleanup"}', 'pending', '2026-11-01T00:00:00.000Z',
-        '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'
-      )
-    `;
+    yield* insertEffect("effect:purge-backfill", deleted.id, "terminal.cleanup", "pending");
 
     // An earlier effect still reads the thread, so the pass waits for it.
     yield* maintenance.pruneEventStore();
     assert.isAbove(yield* contentRowCount(deleted.id), 0);
+    assert.equal(yield* threadRowCount(deleted.id), 1);
+    assert.equal(yield* threadRecordCount(tombstone.id), 0);
     yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
 
     assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
-    assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.equal(yield* threadRecordCount(deleted.id), 0);
     assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
-    const stream = yield* EventStore.EventStoreV2.pipe(
-      Effect.flatMap((store) => store.read({ threadId: deleted.id }).pipe(Stream.runCollect)),
-    );
-    assert.deepEqual(
-      Array.from(stream, (stored) => stored.event.type),
-      ["thread.created", "thread.deleted", "thread.deleted"],
-    );
-    const leaked = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS count FROM orchestration_events
-      WHERE stream_id = ${deleted.id}
-        AND (payload_json LIKE '%reasoning:0%' OR payload_json LIKE ${`%${deleted.title}%`})
-    `;
-    assert.equal(leaked[0]?.count, 0);
-    const renamedLeaks = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS count FROM orchestration_events
-      WHERE stream_id = ${renamed.id} AND payload_json LIKE ${`%${renamed.title}%`}
-    `;
-    assert.equal(renamedLeaks[0]?.count, 0);
     assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a deleted thread's leftover settled request is purged", () =>
+it.effect("the sweep removes the purge request once it settles", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const sql = yield* SqlClient.SqlClient;
     const now = yield* DateTime.now;
-    const thread = {
-      ...makeThread(ThreadId.make("thread:purge-placeholder"), now),
-      title: ProjectionMaintenance.DELETED_THREAD_TITLE,
-    };
-    yield* Effect.flatMap(EventSink.EventSinkV2, (sink) =>
-      sink.write({
-        events: [{ ...threadCreated(thread, now), id: EventId.make("event:purge:placeholder") }],
-      }),
-    );
-    // A rename in between left its private title in a settled request.
-    yield* sql`
-      INSERT INTO orchestration_v2_effect_outbox (
-        effect_id, command_id, thread_id, effect_type, payload_json, status,
-        available_at, created_at, updated_at
-      ) VALUES (
-        'effect:purge-placeholder', 'command:purge-placeholder', ${thread.id},
-        'provider-session.apply-thread-title',
-        '{"type":"provider-session.apply-thread-title","title":"private rename"}', 'succeeded',
-        '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'
-      )
-    `;
+    const thread = makeThread(ThreadId.make("thread:purge-request"), now);
+    yield* writeThread(thread, now);
     yield* deleteThread(thread, now);
+    // The purge runs as this effect, so it cannot delete its own claimed row.
+    yield* insertEffect("effect:purge-request", thread.id, "thread-content.purge", "running");
 
-    // The sweep alone finds the leftover request too.
-    yield* maintenance.pruneEventStore();
-    assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
+    assert.isAbove(yield* maintenance.purgeDeletedThread(thread.id), 0);
+    assert.equal(yield* threadRowCount(thread.id), 0);
+    assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, [
+      { effect_id: "effect:purge-request" },
+    ]);
 
-    // A pass interrupted after the content rows went still leaves a content event.
-    yield* Effect.flatMap(EventSink.EventSinkV2, (sink) =>
-      sink.write({ events: [itemEvent(thread.id, now, itemSpecs[0], 0, "event:purge:stray")] }),
-    );
-    yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${thread.id}`;
-    yield* sql`DELETE FROM orchestration_v2_turn_item_positions WHERE thread_id = ${thread.id}`;
+    yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
     yield* maintenance.pruneEventStore();
-    // It is the stream head, so its row stays as the tombstone.
-    assert.deepEqual(
-      yield* sql`SELECT event_type FROM orchestration_events WHERE event_id = 'event:purge:stray'`,
-      [{ event_type: "thread.deleted" }],
-    );
+    assert.equal(yield* threadRecordCount(thread.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("an interrupted purge leaves a stream that still decodes", () =>
+it.effect("the sweep finishes a purge interrupted before the thread row went", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const eventStore = yield* EventStore.EventStoreV2;
     const sink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
     const thread = makeThread(ThreadId.make("thread:purge-interrupted"), now);
@@ -648,16 +655,18 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
     // A late update borrows the anchor's prompt and becomes the stream head.
     yield* sink.write({ events: subagentEvents(thread.id, now, 0, "borrower") });
 
-    const failAfterEvents: Statement.Transformer = (statement) =>
-      statement.compile()[0].includes("DELETE FROM orchestration_v2_effect_outbox")
+    const failAtThreadRow: Statement.Transformer = (statement) =>
+      statement.compile()[0].includes("DELETE FROM orchestration_v2_projection_threads")
         ? Effect.die("interrupted")
         : Effect.succeed(statement);
     const exit = yield* maintenance
       .purgeDeletedThread(thread.id)
-      .pipe(Effect.provideService(Statement.CurrentTransformer, failAfterEvents), Effect.exit);
+      .pipe(Effect.provideService(Statement.CurrentTransformer, failAtThreadRow), Effect.exit);
     assert.isTrue(exit._tag === "Failure");
+    assert.deepEqual(yield* remainingEventIds(thread.id), []);
+    assert.equal(yield* threadRowCount(thread.id), 1);
 
-    const stream = yield* eventStore.read({ threadId: thread.id }).pipe(Stream.runCollect);
-    assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
+    assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.equal(yield* threadRecordCount(thread.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );

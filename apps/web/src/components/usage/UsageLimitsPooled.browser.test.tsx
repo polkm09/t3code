@@ -103,3 +103,52 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+describe("UsageLimitsPooled Antigravity maintenance", () => {
+  function antigravity(enabled: boolean): ServerProvider {
+    return {
+      ...managedChatGpt("antigravity", "Antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: undefined,
+      enabled,
+      usageLimits: {
+        checkedAt,
+        windows: [{ id: "gemini-weekly", label: "Gemini weekly", kind: "weekly", usedPercent: 40 }],
+      },
+    };
+  }
+  const presentationsWith = (providers: readonly ServerProvider[]) =>
+    new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers } },
+      ],
+    ]);
+
+  it("shows a maintenance status instead of Antigravity limits", async () => {
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentationsWith([
+          antigravity(true),
+          managedChatGpt("chatgpt_work", "ChatGPT Work"),
+        ])}
+        now={Date.parse(checkedAt)}
+      />,
+    );
+
+    await expect.element(screen.getByText("维护中...")).toBeVisible();
+    await expect.element(screen.getByText("Gemini weekly")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("ChatGPT Work on Desk")).toBeVisible();
+  });
+
+  it("stays hidden when no Antigravity instance is enabled", async () => {
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentationsWith([antigravity(false)])}
+        now={Date.parse(checkedAt)}
+      />,
+    );
+
+    await expect.element(screen.getByText("维护中...")).not.toBeInTheDocument();
+  });
+});

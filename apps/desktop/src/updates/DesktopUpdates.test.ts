@@ -24,7 +24,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
-import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
+import { autoUpdatePolicy, flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
 
 const encodeUpdateState = Schema.encodeEffect(DesktopUpdateStateSchema);
 
@@ -1412,12 +1412,39 @@ describe("describeUpdateErrorCause", () => {
   });
 });
 
+describe("DesktopUpdates without a managed policy", () => {
+  it.effect("defaults to updates off and never checks", () => {
+    assert.deepEqual(DesktopUpdatePolicy.unmanagedUpdatePolicy, {
+      mode: "off",
+      feedUrl: undefined,
+      allowNightly: false,
+      message: "Automatic updates are disabled in this build.",
+    });
+    const harness = makeHarness({ policy: DesktopUpdatePolicy.unmanagedUpdatePolicy });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* TestClock.adjust("10 minutes");
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "disabled");
+        assert.equal(state.message, "Automatic updates are disabled in this build.");
+        assert.isFalse((yield* updates.check("menu")).checked);
+        assert.equal(harness.checkCount(), 0);
+        assert.equal(harness.listenerCount(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+});
+
 describe("DesktopUpdates under a managed policy", () => {
   const message = "Example Corp manages T3 Code updates.";
   const managed = (
     policy: Partial<DesktopUpdatePolicy.UpdatePolicy>,
   ): DesktopUpdatePolicy.UpdatePolicy => ({
-    ...DesktopUpdatePolicy.unmanagedUpdatePolicy,
+    ...autoUpdatePolicy,
     message,
     ...policy,
   });

@@ -15,6 +15,7 @@ import {
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { AlertTriangleIcon, ExternalLinkIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
@@ -679,6 +680,38 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   );
 }
 
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
+function hasEnabledAntigravity(presentations: Parameters<typeof collectLimitAccounts>[0]) {
+  return [...presentations.values()].some((presentation) =>
+    (presentation.serverConfig?.providers ?? []).some(
+      (provider) => provider.enabled && provider.driver === ANTIGRAVITY_DRIVER,
+    ),
+  );
+}
+
+function AntigravityMaintenanceSection() {
+  const label = providerClients.get(ANTIGRAVITY_DRIVER)?.label ?? String(ANTIGRAVITY_DRIVER);
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <ProviderInstanceIcon
+          driverKind={ANTIGRAVITY_DRIVER}
+          displayName={label}
+          indicatorBackground="var(--background)"
+          className="size-5"
+          iconClassName="size-4 text-foreground/80"
+        />
+        {label}
+      </h2>
+      <p className="rounded-xl border p-4 text-sm text-muted-foreground">
+        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- fixed status copy for this build */}
+        {"维护中..."}
+      </p>
+    </section>
+  );
+}
+
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -690,13 +723,18 @@ export function UsageLimitsPooled({
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
-  const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+  // Antigravity quota reads are offline; show a static status instead of any pool.
+  const antigravityInMaintenance = hasEnabledAntigravity(presentations);
+  const pools = collectLimitPools(collectLimitAccounts(presentations), now).filter(
+    (pool) => !antigravityInMaintenance || pool.driver !== ANTIGRAVITY_DRIVER,
+  );
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&
+      !antigravityInMaintenance &&
       notices.length === 0 &&
       externalLinks.length === 0 &&
       quotaSources.length === 0 ? (
@@ -711,6 +749,7 @@ export function UsageLimitsPooled({
           </Fragment>
         ))}
       </SegmentPopoverContext>
+      {antigravityInMaintenance ? <AntigravityMaintenanceSection /> : null}
       <Popover handle={segmentPopover} actionsRef={segmentPopoverActions}>
         {({ payload }) =>
           payload ? (

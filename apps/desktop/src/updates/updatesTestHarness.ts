@@ -20,6 +20,14 @@ import * as DesktopUpdates from "./DesktopUpdates.ts";
 
 export const flushCallbacks = Effect.yieldNow;
 
+/** Unrestricted updates, so the updater flow stays testable while this build defaults to off. */
+export const autoUpdatePolicy: DesktopUpdatePolicy.UpdatePolicy = {
+  mode: "auto",
+  feedUrl: undefined,
+  allowNightly: true,
+  message: null,
+};
+
 export interface UpdatesHarnessOptions {
   readonly checkForUpdates?: Effect.Effect<
     void,
@@ -294,7 +302,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
 
   const layer = DesktopUpdates.layer.pipe(
     Layer.provide(layerFileSystem),
-    Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
+    Layer.provide(DesktopUpdatePolicy.layerTest(options.policy ?? autoUpdatePolicy)),
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerWindow),
     Layer.provideMerge(layerBackend),

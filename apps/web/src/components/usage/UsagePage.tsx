@@ -225,7 +225,6 @@ export function UsagePage() {
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
     environmentPresentations.presentationsWithProvidersAtom,
   );
@@ -254,13 +253,26 @@ export function UsagePage() {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
   };
+  const hasRefreshableLimitProviders = (
+    serverConfig: (typeof presentationsWithProviders extends ReadonlyMap<unknown, infer P>
+      ? P
+      : never)["serverConfig"],
+  ) =>
+    serverConfig !== null &&
+    ((serverConfig.usageLimitSources?.length ?? 0) > 0 ||
+      serverConfig.providers.some(
+        (provider) => provider.enabled && provider.driver !== "antigravity",
+      ));
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
     settlePromise(() =>
       Promise.all(
-        Array.from(presentations, ([environmentId, presentation]) => {
+        Array.from(presentationsWithProviders, ([environmentId, presentation]) => {
           if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
-          if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
+          if (
+            presentation.connection.phase === "connected" &&
+            hasRefreshableLimitProviders(presentation.serverConfig)
+          ) {
             return refreshUsageLimits(
               environmentId,
               () => refreshProviders({ environmentId, input: {} }),
@@ -334,11 +346,11 @@ export function UsagePage() {
       setIsRefreshing(false);
     });
   };
-  const connectedLimitsEnvironments = [...presentations]
+  const connectedLimitsEnvironments = [...presentationsWithProviders]
     .filter(
       ([environmentId, presentation]) =>
         presentation.connection.phase === "connected" &&
-        presentation.serverConfig !== null &&
+        hasRefreshableLimitProviders(presentation.serverConfig) &&
         (selectedEnvironmentIds === null || selectedEnvironmentIds.has(environmentId)),
     )
     .map(([environmentId]) => environmentId)

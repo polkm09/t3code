@@ -2057,6 +2057,7 @@ const make = Effect.gen(function* () {
         targets.set(key, owned);
       }
     }
+    let allCleaned = true;
     const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
     for (const [cwd, prefixes] of targets) {
       yield* Effect.gen(function* () {
@@ -2074,7 +2075,13 @@ const make = Effect.gen(function* () {
         repositories.set(commonDir, repository);
       }).pipe(
         Effect.catch((cause) =>
-          Effect.logWarning("checkpoint repository inspection failed", { cause }),
+          Effect.logWarning("checkpoint repository inspection failed", { cause }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                allCleaned = false;
+              }),
+            ),
+          ),
         ),
       );
     }
@@ -2109,9 +2116,18 @@ const make = Effect.gen(function* () {
         });
         yield* Effect.logInfo("storage cleanup removed checkpoint refs", { refCount: refs.length });
       }).pipe(
-        Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
+        Effect.catch((cause) =>
+          Effect.logWarning("checkpoint ref cleanup failed", { cause }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                allCleaned = false;
+              }),
+            ),
+          ),
+        ),
       );
     }
+    return allCleaned;
   });
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
   // A deletion stays pending until a sweep that started after it finishes.
@@ -2127,8 +2143,10 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanCheckpointRefs().pipe(
-      Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
+    const checkpointsCleaned = yield* cleanCheckpointRefs().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("checkpoint ref cleanup failed", { cause }).pipe(Effect.as(false)),
+      ),
     );
     yield* retryLeftovers(entries).pipe(
       Effect.catch((error) =>
@@ -2150,9 +2168,11 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+    let worktreesCleaned = true;
     const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
+          worktreesCleaned = false;
           entries.push({
             kind: "worktree",
             outcome: "failed",
@@ -2172,6 +2192,66 @@ const make = Effect.gen(function* () {
     deletedWorktreeWaits = deletedWorktrees.waiting;
     keptDeletedWorktrees = deletedWorktrees.kept;
     sweptDeletions = deletionsAtStart;
+    if (checkpointsCleaned && worktreesCleaned) {
+      yield* Effect.gen(function* () {
+        const keptKeys = new Set(keptDeletedWorktrees.map((worktreePath) => pathKey(worktreePath)));
+        const rows = yield* sql<{
+          readonly threadId: string;
+          readonly worktreePath: string | null;
+        }>`
+        WITH RECURSIVE retained_threads(thread_id) AS (
+          SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+          UNION
+          SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+          FROM orchestration_v2_projection_threads t
+          JOIN retained_threads retained ON retained.thread_id = t.thread_id
+          WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+        )
+        SELECT
+          t.thread_id AS "threadId",
+          json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM retained_threads WHERE thread_id = t.thread_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox e
+            WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents s
+            JOIN orchestration_v2_projection_threads parent ON parent.thread_id = s.thread_id
+            WHERE s.child_thread_id = t.thread_id
+              AND s.status IN ('idle', 'pending', 'running', 'waiting')
+              AND parent.deleted_at IS NULL
+          )
+      `.pipe(NodeSqliteClient.readOnly);
+        for (const row of rows) {
+          if (row.worktreePath !== null && keptKeys.has(pathKey(row.worktreePath))) continue;
+          yield* sql`
+          DELETE FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id = ${row.threadId}
+        `;
+          yield* sql`
+          DELETE FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${row.threadId} AND status <> 'running'
+        `;
+          yield* sql`
+          DELETE FROM orchestration_v2_legacy_imports WHERE thread_id = ${row.threadId}
+        `;
+          yield* sql`
+          DELETE FROM projection_threads WHERE thread_id = ${row.threadId}
+        `;
+          yield* sql`
+          DELETE FROM orchestration_events
+          WHERE aggregate_kind = 'thread' AND stream_id = ${row.threadId}
+        `;
+          yield* sql`
+          DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${row.threadId}
+        `;
+        }
+      }).pipe(
+        Effect.catch((cause) => Effect.logWarning("deleted thread finalization failed", { cause })),
+      );
+    }
     for (const category of [
       {
         kind: "browser-artifacts" as const,
