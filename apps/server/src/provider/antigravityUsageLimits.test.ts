@@ -4,15 +4,20 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Digest from "effect/crypto/Digest";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { ANTIGRAVITY_FAKE_SSH_CONNECTION } from "./antigravityAuthSupport.ts";
 import {
   ANTIGRAVITY_USAGE_ARGS,
   ANTIGRAVITY_USAGE_MESSAGES,
@@ -96,7 +101,11 @@ interface Launch {
 
 const text = (value: string) => Stream.encodeText(Stream.make(value));
 
-function fakeSpawner(behavior: () => Behavior, launches: Launch[]) {
+function fakeSpawner(
+  behavior: () => Behavior,
+  launches: Launch[],
+  started: Deferred.Deferred<void>,
+) {
   return ChildProcessSpawner.make((command) => {
     if (command._tag !== "StandardCommand") return Effect.die("unexpected pipeline");
     launches.push({
@@ -106,6 +115,7 @@ function fakeSpawner(behavior: () => Behavior, launches: Launch[]) {
       extendEnv: command.options.extendEnv,
       shell: command.options.shell,
     });
+    Deferred.doneUnsafe(started, Effect.void);
     const current = behavior();
     if (current._tag === "spawnError") {
       return Effect.fail(
@@ -175,6 +185,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   } = {},
 ) {
   const launches: Launch[] = [];
+  const started = yield* Deferred.make<void>();
   let behavior = initial;
   const usageProbe = yield* makeAntigravityUsageProbe({
     instanceId: options.instanceId ?? "antigravity",
@@ -190,12 +201,13 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   }).pipe(
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,
-      fakeSpawner(() => behavior, launches),
+      fakeSpawner(() => behavior, launches, started),
     ),
   );
   return {
     ...usageProbe,
     launches,
+    started: Deferred.await(started),
     setBehavior: (next: Behavior) => {
       behavior = next;
     },
@@ -225,16 +237,28 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
     () =>
       run(
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const profiles = yield* fs.makeTempDirectoryScoped();
           const fingerprints = new Set();
-          for (const instanceId of ["antigravity", "antigravity_2", "antigravity_3"]) {
-            const profileDirectory = `/profiles/${instanceId}`;
-            const { probe, launches } = yield* fixture(
-              { _tag: "exit", stdout: officialUsage },
+          const homes = new Set<string>();
+          for (const [instanceId, sshConnection] of [
+            ["antigravity", undefined],
+            ["antigravity_2", ""],
+            ["antigravity_3", "192.0.2.1 1234 192.0.2.2 22"],
+          ] as const) {
+            const profileDirectory = `${profiles}${path.sep}.${path.sep}${instanceId}`;
+            yield* fs.makeDirectory(profileDirectory);
+            const gate = yield* Deferred.make<void>();
+            const { probe, launches, started } = yield* fixture(
+              { _tag: "exit", stdout: officialUsage, gate },
               {
                 instanceId,
                 profileDirectory,
                 environment: {
                   ...BASE_ENVIRONMENT,
+                  USERPROFILE: "/host-profile",
+                  SSH_CONNECTION: sshConnection,
                   GEMINI_HOME: "/other-profile",
                   GEMINI_API_KEY: "external",
                   GOOGLE_API_KEY: "external",
@@ -244,10 +268,14 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
                 },
               },
             );
-            const limits = yield* probe;
-            expect(limits.unavailable).toBeUndefined();
-            expect(limits.usageSource).toBeUndefined();
-            fingerprints.add(limits.credentialFingerprint);
+            const fiber = yield* probe.pipe(Effect.forkChild);
+            yield* started;
+            const home = launches[0]?.env?.HOME ?? "";
+            expect(path.basename(home)).toMatch(/^t3-agy-usage-/);
+            homes.add(home);
+            expect(yield* fs.readLink(path.join(home, ".gemini"))).toBe(
+              path.resolve(profileDirectory),
+            );
             expect(launches).toEqual([
               {
                 command: "/opt/antigravity/bin/agy",
@@ -256,14 +284,25 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
                 extendEnv: false,
                 env: {
                   ...BASE_ENVIRONMENT,
+                  HOME: home,
+                  USERPROFILE: home,
+                  SSH_CONNECTION: sshConnection || ANTIGRAVITY_FAKE_SSH_CONNECTION,
                   GEMINI_HOME: profileDirectory,
                   AGY_CLI_DISABLE_AUTO_UPDATE: "true",
                   AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
                 },
               },
             ]);
+            yield* Deferred.succeed(gate, undefined);
+            const limits = yield* Fiber.join(fiber);
+            expect(limits.unavailable).toBeUndefined();
+            expect(limits.usageSource).toBeUndefined();
+            fingerprints.add(limits.credentialFingerprint);
+            expect(yield* fs.exists(home)).toBe(false);
+            expect(yield* fs.exists(profileDirectory)).toBe(true);
           }
           expect(fingerprints.size).toBe(3);
+          expect(homes.size).toBe(3);
         }),
       ),
   );
@@ -568,11 +607,13 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
         for (const stream of ["stdout", "stderr"] as const) {
           for (const prompt of prompts) {
             const released = yield* Deferred.make<void>();
-            const { probe } = yield* fixture({ _tag: "exit", [stream]: prompt, gate, released });
-            const fiber = yield* probe.pipe(Effect.forkChild);
-            yield* TestClock.adjust("1 second");
-            expect(fiber.pollUnsafe()).toBeDefined();
-            const limits = yield* Fiber.join(fiber);
+            const { probe } = yield* fixture({
+              _tag: "exit",
+              [stream]: prompt,
+              gate,
+              released,
+            });
+            const limits = yield* probe;
             expect(yield* Deferred.isDone(released)).toBe(true);
             expect(limits.unavailable?.message).toBe(ANTIGRAVITY_USAGE_MESSAGES.signInRequired);
             expectNoSecrets(limits);
@@ -585,8 +626,12 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
   it.effect("stops after 18 seconds", () =>
     run(
       Effect.gen(function* () {
-        const { probe } = yield* fixture({ _tag: "hang" });
+        const fs = yield* FileSystem.FileSystem;
+        const { probe, launches, started } = yield* fixture({ _tag: "hang" });
         const fiber = yield* probe.pipe(Effect.forkChild);
+        yield* started;
+        const home = launches[0]?.env?.HOME ?? "";
+        expect(yield* fs.exists(home)).toBe(true);
         yield* TestClock.adjust("17 seconds");
         expect(fiber.pollUnsafe()).toBeUndefined();
         yield* TestClock.adjust("2 seconds");
@@ -595,6 +640,26 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
           reason: "probeFailed",
           message: ANTIGRAVITY_USAGE_MESSAGES.timeout,
         });
+        expect(yield* fs.exists(home)).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("cleans up the temporary home when the provider scope closes", () =>
+    run(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const { probe, launches, started } = yield* fixture({ _tag: "hang" }).pipe(
+          Effect.provideService(Scope.Scope, scope),
+        );
+        const fiber = yield* probe.pipe(Effect.forkChild);
+        yield* started;
+        const home = launches[0]?.env?.HOME ?? "";
+        expect(yield* fs.exists(home)).toBe(true);
+        yield* Scope.close(scope, Exit.void);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+        expect(yield* fs.exists(home)).toBe(false);
       }),
     ),
   );
@@ -666,8 +731,12 @@ describe("Antigravity usage cache", () => {
   it.effect("does not cache failures", () =>
     run(
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const { probe, launches, setBehavior } = yield* fixture({ _tag: "exit", code: 255 });
         expect((yield* probe).unavailable?.reason).toBe("probeFailed");
+        const home = launches[0]?.env?.HOME ?? "";
+        expect(home).toBeTruthy();
+        expect(yield* fs.exists(home)).toBe(false);
         setBehavior({ _tag: "exit", stdout: officialUsage });
         expect((yield* probe).windows).toHaveLength(4);
         expect(launches).toHaveLength(2);
@@ -679,7 +748,7 @@ describe("Antigravity usage cache", () => {
     run(
       Effect.gen(function* () {
         const gate = yield* Deferred.make<void>();
-        const { probe, launches } = yield* fixture({
+        const { probe, launches, started } = yield* fixture({
           _tag: "exit",
           stdout: officialUsage,
           gate,
@@ -687,7 +756,7 @@ describe("Antigravity usage cache", () => {
         const fibers = yield* Effect.forEach([1, 2, 3], () =>
           probe.pipe(Effect.forkChild({ startImmediately: true })),
         );
-        yield* Effect.yieldNow;
+        yield* started;
         expect(launches).toHaveLength(1);
         yield* Deferred.succeed(gate, undefined);
         const results = yield* Fiber.joinAll(fibers);

@@ -1,8 +1,10 @@
 import {
+  ANTIGRAVITY_FAKE_SSH_CONNECTION,
   sanitizeAntigravityEnvironment,
   type AntigravityAuthConfig,
 } from "./antigravityAuthSupport.ts";
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -10,13 +12,17 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Windows needs a junction, which Effect's symlink cannot create.
+import * as NodeFSP from "node:fs/promises";
 
 import {
   makeUnavailableUsageLimits,
@@ -310,11 +316,26 @@ const runCommand = Effect.fn("AntigravityUsageProbe.runCommand")(
     spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
     command: string,
     args: ReadonlyArray<string>,
-    env: NodeJS.ProcessEnv,
+    environment: NodeJS.ProcessEnv,
+    profileDirectory: string,
   ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
+    // Print mode looks for file tokens under ~/.gemini, regardless of GEMINI_HOME.
+    yield* Effect.tryPromise({
+      try: () =>
+        NodeFSP.symlink(
+          path.resolve(profileDirectory),
+          path.join(home, ".gemini"),
+          platform === "win32" ? "junction" : "dir",
+        ),
+      catch: () => "temporary home link failed" as const,
+    }).pipe(Effect.uninterruptible);
     const child = yield* spawner.spawn(
       ChildProcess.make(command, [...args], {
-        env,
+        env: { ...environment, HOME: home, USERPROFILE: home },
         extendEnv: false,
         shell: false,
         stdin: "ignore",
@@ -360,6 +381,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 }) {
   const crypto = yield* Digest.Digest;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const scope = yield* Effect.scope;
   const cacheTtlMs = input.cacheTtlMs ?? ANTIGRAVITY_USAGE_CACHE_TTL_MS;
   const environment = {
@@ -367,6 +390,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     GEMINI_HOME: input.profileDirectory,
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    SSH_CONNECTION: input.environment.SSH_CONNECTION || ANTIGRAVITY_FAKE_SSH_CONNECTION,
   };
 
   const sha256 = Effect.fnUntraced(function* (text: string) {
@@ -392,6 +416,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       executable.value.executablePath,
       ANTIGRAVITY_USAGE_ARGS,
       environment,
+      input.profileDirectory,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
     );
     if (run._tag === "Failed") {
       return failed(ANTIGRAVITY_USAGE_MESSAGES[run.reason === "other" ? "failed" : run.reason]);
