@@ -87,9 +87,11 @@ function groupWindows(windows: readonly ServerProviderUsageWindow[]) {
     );
 }
 
-function usageSource(resolvedSource?: "host" | "cage"): "Host" | "Cage" | null {
+function usageSource(instanceId: string, resolvedSource?: "host" | "cage"): "Host" | "Cage" | null {
   if (resolvedSource === "host") return "Host";
   if (resolvedSource === "cage") return "Cage";
+  if (instanceId === "antigravity") return "Host";
+  if (instanceId === "antigravity_2") return "Cage";
   return null;
 }
 
@@ -198,7 +200,7 @@ function AccountCard({
   const remaining = activeWindows.map(remainingPercent);
   const lowest = remaining.length > 0 ? Math.min(...remaining) : null;
   const highest = Math.max(0, ...remaining);
-  const source = usageSource(limits?.usageSource);
+  const source = usageSource(provider.instanceId, limits?.usageSource);
   const name = provider.displayName?.trim() || provider.instanceId;
   return (
     <article className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground">

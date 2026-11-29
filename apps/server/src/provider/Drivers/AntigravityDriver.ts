@@ -585,9 +585,10 @@ export const AntigravityDriver: ProviderDriver<
         .resolve(settings.binaryPath, processEnvironment)
         .pipe(Effect.option),
       environment: processEnvironment,
-      profileDirectory,
-      authMethod: auth.authMethod,
+      homeDirectory: yield* HostProcess.HomeDirectory,
     }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
       Effect.provideService(Digest.Digest, digest),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );

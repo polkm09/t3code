@@ -215,7 +215,7 @@ function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-export function sanitizeAntigravityEnvironment(baseEnv: NodeJS.ProcessEnv) {
+function sanitizeAntigravityEnvironment(baseEnv: NodeJS.ProcessEnv) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     // Windows treats environment keys as case-insensitive. Remove aliases too.

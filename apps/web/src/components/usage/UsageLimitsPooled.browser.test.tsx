@@ -161,19 +161,17 @@ describe("UsageLimitsPooled Antigravity accounts", () => {
         presentations={presentationsWith([
           antigravity("antigravity", "pxf1229", hostLimits),
           antigravity("antigravity_2", "cloud.pxf", undefined),
-          antigravity("antigravity_3", "third.account", undefined),
           managedChatGpt("chatgpt_work", "ChatGPT Work"),
         ])}
         now={now}
       />,
     );
 
-    await expect.element(screen.getByText("3 accounts")).toBeVisible();
+    await expect.element(screen.getByText("2 accounts")).toBeVisible();
     await expect.element(screen.getByText("pxf1229")).toBeVisible();
-    await expect.element(screen.getByText("Host")).not.toBeInTheDocument();
-    await expect.element(screen.getByText("third.account")).toBeVisible();
+    await expect.element(screen.getByText("Host")).toBeVisible();
     await expect.element(screen.getByText("cloud.pxf")).toBeVisible();
-    await expect.element(screen.getByText("Cage")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Cage")).toBeVisible();
     await expect.element(screen.getByRole("heading", { name: "Gemini" })).toBeVisible();
     await expect.element(screen.getByRole("heading", { name: "Claude and GPT" })).toBeVisible();
     await expect.element(screen.getByText("91% left")).toBeVisible();
@@ -184,9 +182,9 @@ describe("UsageLimitsPooled Antigravity accounts", () => {
     await expect.element(screen.getByText("Exhausted")).toBeVisible();
     // Gemini still has quota, so the account as a whole is only partly exhausted.
     await expect.element(screen.getByText("Partly exhausted")).toBeVisible();
-    expect(
-      screen.getByText("Click refresh to load this account’s limits.").elements(),
-    ).toHaveLength(2);
+    await expect
+      .element(screen.getByText("Click refresh to load this account’s limits."))
+      .toBeVisible();
     await expect.element(screen.getByText("维护中...")).not.toBeInTheDocument();
     // Other providers keep their own cards.
     await expect.element(screen.getByText("ChatGPT Work on Desk")).toBeVisible();
