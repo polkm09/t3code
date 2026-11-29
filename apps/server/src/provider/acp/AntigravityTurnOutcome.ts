@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_APP_DATA_DIR } from "../antigravityAuthSupport.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- node:sqlite and lstat read the native session log.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -276,7 +277,7 @@ function turnFailure(
     : reusable(failure);
 }
 
-const conversationSegments = ["antigravity-acp", "conversations"];
+const conversationSegments = [ANTIGRAVITY_APP_DATA_DIR, "conversations"];
 
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its

@@ -50,9 +50,9 @@ describe("Antigravity process environment", () => {
   const profile: AntigravityProfile = {
     platform: "linux",
     geminiHome: "/t3/userdata/providers/antigravity/profile",
-    acpDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp",
-    tokenPath: "/t3/userdata/providers/antigravity/profile/antigravity-acp/acp_token.json",
-    tempDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp/tmp",
+    acpDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-cli",
+    tokenPath: "/t3/userdata/providers/antigravity/profile/antigravity-cli/acp_token.json",
+    tempDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-cli/tmp",
     browserCommand: "managed-browser-helper",
   };
 
@@ -94,7 +94,7 @@ describe("Antigravity process environment", () => {
     expect(baseEnv).toEqual(original);
     expect(spawn).toEqual({
       command: "/usr/bin/agy",
-      args: ["acp", "--gemini-dir", profile.geminiHome, "--app-data-dir", "antigravity-acp"],
+      args: ["acp", "--gemini-dir", profile.geminiHome, "--app-data-dir", "antigravity-cli"],
       cwd: "/project",
       extendEnv: false,
       env: {
@@ -204,9 +204,9 @@ describe("Antigravity process environment", () => {
     const windowsProfile: AntigravityProfile = {
       platform: "win32",
       geminiHome: "C:\\state\\providers\\antigravity\\profile",
-      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp",
-      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\acp_token.json",
-      tempDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\tmp",
+      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-cli",
+      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-cli\\acp_token.json",
+      tempDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-cli\\tmp",
       browserCommand: "managed-browser-helper",
     };
     const input = {
@@ -259,7 +259,7 @@ describe("Antigravity process environment", () => {
       // MAX_PATH is 260 including the terminating NUL.
       expect(extracted(directories.runtimeTemp).length).toBeLessThan(260);
       expect(
-        extracted(path.join(directories.profile, "antigravity-acp", "tmp")).length,
+        extracted(path.join(directories.profile, "antigravity-cli", "tmp")).length,
       ).toBeGreaterThanOrEqual(260);
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerWin32))),
   );

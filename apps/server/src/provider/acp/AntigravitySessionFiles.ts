@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_APP_DATA_DIR } from "../antigravityAuthSupport.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
@@ -63,7 +64,7 @@ async function readDatabaseWorkspacePaths(
   const databasePath = (
     await antigravityManagedPath(
       profileRoot,
-      ["antigravity-acp", "conversations", `${sessionId}.db`],
+      [ANTIGRAVITY_APP_DATA_DIR, "conversations", `${sessionId}.db`],
       "file",
     )
   )?.path;
@@ -127,7 +128,7 @@ export const removeAntigravitySessionFiles = Effect.fn("removeAntigravitySession
     }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
+    const acpDirectory = path.join(input.profileDirectory, ANTIGRAVITY_APP_DATA_DIR);
     const base = path.join(acpDirectory, "conversations", sessionId);
 
     if (yield* fs.exists(`${base}.meta`)) {

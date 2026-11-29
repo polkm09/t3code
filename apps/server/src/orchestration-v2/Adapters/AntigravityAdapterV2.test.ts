@@ -1850,7 +1850,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const generated = (kind: string) =>
           path.join(
             profile,
-            "antigravity-acp",
+            "antigravity-cli",
             "brain",
             "mock-session-1",
             ".system_generated",
@@ -2071,7 +2071,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const generated = (kind: string) =>
           path.join(
             profile,
-            "antigravity-acp",
+            "antigravity-cli",
             "brain",
             "mock-session-1",
             ".system_generated",
@@ -2312,7 +2312,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       const path = yield* Path.Path;
       const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-antigravity-kids-" });
       const records = (conversationId: string, kind: string) =>
-        path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+        path.join(profile, "antigravity-cli", "brain", conversationId, ".system_generated", kind);
       const write = (directory: string, name: string, value: unknown) =>
         fileSystem
           .makeDirectory(directory, { recursive: true })
@@ -2384,7 +2384,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       const path = yield* Path.Path;
       const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-antigravity-kids-" });
       const records = (conversationId: string, kind: string) =>
-        path.join(profile, "antigravity-acp", "brain", conversationId, ".system_generated", kind);
+        path.join(profile, "antigravity-cli", "brain", conversationId, ".system_generated", kind);
       const write = (directory: string, name: string, value: unknown) =>
         fileSystem
           .makeDirectory(directory, { recursive: true })

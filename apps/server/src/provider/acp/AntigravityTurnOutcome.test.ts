@@ -107,7 +107,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const path = yield* Path.Path;
       const profileDirectory = yield* fs.makeTempDirectoryScoped();
       const sessionId = "e6aba774-5472-4277-b6ee-27b2e05570a7";
-      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      const conversations = path.join(profileDirectory, "antigravity-cli", "conversations");
       yield* fs.makeDirectory(conversations, { recursive: true });
       let nextIndex = 0;
       const appendSteps = (steps: ReadonlyArray<readonly [number, Uint8Array]>) => {
@@ -339,7 +339,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const profileDirectory = yield* fs.makeTempDirectoryScoped();
-      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      const conversations = path.join(profileDirectory, "antigravity-cli", "conversations");
       yield* fs.makeDirectory(conversations, { recursive: true });
       const own = "e6aba774-5472-4277-b6ee-27b2e05570a7";
       const peer = "0d9c2b4e-1111-4222-8333-944455556666";

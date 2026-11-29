@@ -5,10 +5,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Digest from "effect/crypto/Digest";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -18,8 +16,6 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import {
   ANTIGRAVITY_USAGE_ARGS,
   ANTIGRAVITY_USAGE_MESSAGES,
-  antigravityUsageSource,
-  firstSshHost,
   makeAntigravityUsageProbe,
 } from "./antigravityUsageLimits.ts";
 
@@ -84,6 +80,7 @@ type Behavior =
       readonly stderr?: string;
       /** Holds the exit until opened, so concurrent callers overlap. */
       readonly gate?: Deferred.Deferred<void>;
+      readonly released?: Deferred.Deferred<void>;
     }
   | { readonly _tag: "spawnError"; readonly reason: PlatformError.SystemErrorTag }
   | { readonly _tag: "hang" }
@@ -139,26 +136,28 @@ function fakeSpawner(behavior: () => Behavior, launches: Launch[]) {
     const exitCode = ChildProcessSpawner.ExitCode(
       current._tag === "exit" ? (current.code ?? 0) : 0,
     );
-    return Effect.succeed(
-      ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(900_000_301),
-        exitCode:
-          current._tag === "hang"
-            ? Effect.never
-            : current._tag === "exit" && current.gate
-              ? Deferred.await(current.gate).pipe(Effect.as(exitCode))
-              : Effect.succeed(exitCode),
-        isRunning: Effect.succeed(current._tag === "hang"),
-        kill: () => Effect.void,
-        unref: Effect.succeed(Effect.void),
-        stdin: Sink.drain,
-        stdout,
-        stderr,
-        all: Stream.empty,
-        getInputFd: () => Sink.drain,
-        getOutputFd: () => Stream.empty,
-      }),
-    );
+    const handle = ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(900_000_301),
+      exitCode:
+        current._tag === "hang"
+          ? Effect.never
+          : current._tag === "exit" && current.gate
+            ? Deferred.await(current.gate).pipe(Effect.as(exitCode))
+            : Effect.succeed(exitCode),
+      isRunning: Effect.succeed(current._tag === "hang"),
+      kill: () => Effect.void,
+      unref: Effect.succeed(Effect.void),
+      stdin: Sink.drain,
+      stdout,
+      stderr,
+      all: Stream.empty,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+    });
+    const released = current._tag === "exit" ? current.released : undefined;
+    return released
+      ? Effect.acquireRelease(Effect.succeed(handle), () => Deferred.succeed(released, undefined))
+      : Effect.succeed(handle);
   });
 }
 
@@ -169,7 +168,8 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   options: {
     readonly instanceId?: string;
     readonly environment?: NodeJS.ProcessEnv;
-    readonly homeDirectory?: string;
+    readonly profileDirectory?: string;
+    readonly authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key" | "agent-platform";
     readonly missingExecutable?: boolean;
     readonly cacheTtlMs?: number;
   } = {},
@@ -184,7 +184,8 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
         : Option.some({ executablePath: "/opt/antigravity/bin/agy" }),
     ),
     environment: options.environment ?? BASE_ENVIRONMENT,
-    homeDirectory: options.homeDirectory ?? "/nonexistent-t3-antigravity-home",
+    profileDirectory: options.profileDirectory ?? "/profiles/antigravity",
+    authMethod: options.authMethod ?? "oauth-personal",
     ...(options.cacheTtlMs === undefined ? {} : { cacheTtlMs: options.cacheTtlMs }),
   }).pipe(
     Effect.provideService(
@@ -199,20 +200,6 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
       behavior = next;
     },
   };
-});
-
-/** A home directory holding one Claude Cage Lima workspace. */
-const cageHome = Effect.fn("AntigravityUsageTest.cageHome")(function* (
-  sshConfig = "Host lima-claude-cage-workspace-1234\n  Hostname 127.0.0.1\n  Port 60022\n",
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
-  const workspace = path.join(home, ".claude-cage", "state", "lima", "claude-cage-workspace-1234");
-  yield* fileSystem.makeDirectory(workspace, { recursive: true });
-  const configPath = path.join(workspace, "ssh.config");
-  yield* fileSystem.writeFileString(configPath, sshConfig);
-  return { home, configPath };
 });
 
 const expectNoSecrets = (value: unknown) => {
@@ -232,49 +219,53 @@ const nodeLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.scoped, Effect.provide(nodeLayer));
 
-describe("antigravityUsageSource", () => {
-  it("routes the two known instances and honors the override", () => {
-    expect(antigravityUsageSource("antigravity", {})).toBe("host");
-    expect(antigravityUsageSource("antigravity_2", {})).toBe("cage");
-    expect(antigravityUsageSource("antigravity_3", {})).toBeUndefined();
-    expect(antigravityUsageSource("antigravity", { T3_ANTIGRAVITY_USAGE_SOURCE: "cage" })).toBe(
-      "cage",
-    );
-    expect(
-      antigravityUsageSource("antigravity_3", { T3_ANTIGRAVITY_USAGE_SOURCE: " HOST " }),
-    ).toBeUndefined();
-    expect(antigravityUsageSource("antigravity_2", { T3_ANTIGRAVITY_USAGE_SOURCE: "bogus" })).toBe(
-      "cage",
-    );
-  });
-
-  it("reads the first concrete Host alias", () => {
-    expect(firstSshHost("# lima\nHost *\nHost lima-cage\n  Port 1\nHost other\n")).toBe(
-      "lima-cage",
-    );
-    expect(firstSshHost("Hostname 127.0.0.1\n")).toBeUndefined();
-    expect(firstSshHost("Host a;rm\n")).toBeUndefined();
-  });
-});
-
 describe("Antigravity usage limits via the official CLI on the host", () => {
-  it.effect("runs `agy -p /usage --output-format json` without a shell or profile overrides", () =>
-    run(
-      Effect.gen(function* () {
-        const { probe, launches } = yield* fixture({ _tag: "exit", stdout: officialUsage });
-        yield* probe;
-        expect(launches).toHaveLength(1);
-        const [launch] = launches;
-        expect(launch?.command).toBe("/opt/antigravity/bin/agy");
-        expect(launch?.args).toEqual([...ANTIGRAVITY_USAGE_ARGS]);
-        expect(launch?.args).toEqual(["-p", "/usage", "--output-format", "json"]);
-        expect(launch?.shell).toBe(false);
-        expect(launch?.extendEnv).toBe(false);
-        expect(launch?.env).toEqual({ ...BASE_ENVIRONMENT, AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
-        expect(launch?.env?.GEMINI_HOME).toBeUndefined();
-        expect(launch?.env?.SSH_CONNECTION).toBeUndefined();
-      }),
-    ),
+  it.effect(
+    "runs `agy -p /usage --output-format json` with isolated environments and fingerprints for three instances",
+    () =>
+      run(
+        Effect.gen(function* () {
+          const fingerprints = new Set();
+          for (const instanceId of ["antigravity", "antigravity_2", "antigravity_3"]) {
+            const profileDirectory = `/profiles/${instanceId}`;
+            const { probe, launches } = yield* fixture(
+              { _tag: "exit", stdout: officialUsage },
+              {
+                instanceId,
+                profileDirectory,
+                environment: {
+                  ...BASE_ENVIRONMENT,
+                  GEMINI_HOME: "/other-profile",
+                  GEMINI_API_KEY: "external",
+                  GOOGLE_API_KEY: "external",
+                  GOOGLE_APPLICATION_CREDENTIALS: "/external",
+                  GOOGLE_GENAI_USE_VERTEXAI: "true",
+                  agy_cli_force_file_token_storage: "0",
+                },
+              },
+            );
+            const limits = yield* probe;
+            expect(limits.unavailable).toBeUndefined();
+            expect(limits.usageSource).toBeUndefined();
+            fingerprints.add(limits.credentialFingerprint);
+            expect(launches).toEqual([
+              {
+                command: "/opt/antigravity/bin/agy",
+                args: [...ANTIGRAVITY_USAGE_ARGS],
+                shell: false,
+                extendEnv: false,
+                env: {
+                  ...BASE_ENVIRONMENT,
+                  GEMINI_HOME: profileDirectory,
+                  AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+                  AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+                },
+              },
+            ]);
+          }
+          expect(fingerprints.size).toBe(3);
+        }),
+      ),
   );
 
   it.effect("reports Gemini and shared Claude/GPT five-hour and weekly windows", () =>
@@ -284,7 +275,7 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
         const limits = yield* probe;
         expect(limits.unavailable).toBeUndefined();
         expect(limits.credentialFingerprint).toBe(
-          yield* sha256("antigravity-usage host antigravity"),
+          yield* sha256("antigravity-usage 11:antigravity/profiles/antigravity"),
         );
         expect(limits.windows).toHaveLength(4);
         const byId = new Map(limits.windows.map((window) => [window.id, window]));
@@ -564,6 +555,33 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
     ),
   );
 
+  it.effect("returns sign-in required while the CLI is waiting for input", () =>
+    run(
+      Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        const prompts = [
+          `Authentication required. Please visit the URL to log in: ${SECRETS[3]}`,
+          "Authentication required\n",
+          "Authentication required",
+          "Authentication required.",
+        ];
+        for (const stream of ["stdout", "stderr"] as const) {
+          for (const prompt of prompts) {
+            const released = yield* Deferred.make<void>();
+            const { probe } = yield* fixture({ _tag: "exit", [stream]: prompt, gate, released });
+            const fiber = yield* probe.pipe(Effect.forkChild);
+            yield* TestClock.adjust("1 second");
+            expect(fiber.pollUnsafe()).toBeDefined();
+            const limits = yield* Fiber.join(fiber);
+            expect(yield* Deferred.isDone(released)).toBe(true);
+            expect(limits.unavailable?.message).toBe(ANTIGRAVITY_USAGE_MESSAGES.signInRequired);
+            expectNoSecrets(limits);
+          }
+        }
+      }),
+    ),
+  );
+
   it.effect("stops after 18 seconds", () =>
     run(
       Effect.gen(function* () {
@@ -596,176 +614,17 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
     ),
   );
 
-  it.effect("never runs anything for an instance without a usage source", () =>
+  it.effect("never runs anything for non-personal authentication", () =>
     run(
       Effect.gen(function* () {
         const { probe, launches } = yield* fixture(
           { _tag: "exit", stdout: officialUsage },
-          { instanceId: "antigravity_3" },
+          { authMethod: "oauth-business" },
         );
         const limits = yield* probe;
         expect(limits.unavailable?.reason).toBe("unsupported");
         expect(limits.credentialFingerprint).toBeUndefined();
         expect(launches).toEqual([]);
-      }),
-    ),
-  );
-});
-
-describe("Antigravity usage limits via the Claude Cage VM", () => {
-  it.effect("runs the guest's agy over the Lima ssh.config with batch mode", () =>
-    run(
-      Effect.gen(function* () {
-        const { home, configPath } = yield* cageHome();
-        const { probe, launches } = yield* fixture(
-          { _tag: "exit", stdout: officialUsage },
-          { instanceId: "antigravity_2", homeDirectory: home },
-        );
-        const limits = yield* probe;
-        expect(launches).toHaveLength(1);
-        expect(launches[0]?.command).toBe("/usr/bin/ssh");
-        expect(launches[0]?.shell).toBe(false);
-        expect(launches[0]?.args).toEqual([
-          "-F",
-          configPath,
-          "-o",
-          "BatchMode=yes",
-          "-o",
-          "ConnectTimeout=5",
-          "lima-claude-cage-workspace-1234",
-          "--",
-          "/home/cage/.local/bin/agy",
-          "-p",
-          "/usage",
-          "--output-format",
-          "json",
-        ]);
-        expect(limits.windows).toHaveLength(4);
-        expect(limits.credentialFingerprint).toBe(
-          yield* sha256("antigravity-usage cage antigravity_2"),
-        );
-      }),
-    ),
-  );
-
-  it.effect("keeps the host and cage accounts apart", () =>
-    run(
-      Effect.gen(function* () {
-        const { home } = yield* cageHome();
-        const host = yield* fixture({ _tag: "exit", stdout: officialUsage });
-        const cage = yield* fixture(
-          { _tag: "exit", stdout: officialUsage },
-          { instanceId: "antigravity_2", homeDirectory: home },
-        );
-        const hostLimits = yield* host.probe;
-        const cageLimits = yield* cage.probe;
-        expect(hostLimits.credentialFingerprint).not.toBe(cageLimits.credentialFingerprint);
-        expect(host.launches[0]?.command).toBe("/opt/antigravity/bin/agy");
-        expect(cage.launches[0]?.command).toBe("/usr/bin/ssh");
-      }),
-    ),
-  );
-
-  it.effect("honors the ssh.config and guest path overrides", () =>
-    run(
-      Effect.gen(function* () {
-        const { configPath } = yield* cageHome("Host custom-cage\n");
-        const { probe, launches } = yield* fixture(
-          { _tag: "exit", stdout: officialUsage },
-          {
-            instanceId: "antigravity",
-            environment: {
-              ...BASE_ENVIRONMENT,
-              T3_ANTIGRAVITY_USAGE_SOURCE: "cage",
-              T3_ANTIGRAVITY_CAGE_SSH_CONFIG: configPath,
-              T3_ANTIGRAVITY_CAGE_AGY_PATH: "/opt/agy/bin/agy",
-            },
-          },
-        );
-        const limits = yield* probe;
-        expect(launches[0]?.args.slice(0, 2)).toEqual(["-F", configPath]);
-        expect(launches[0]?.args.slice(6, 9)).toEqual(["custom-cage", "--", "/opt/agy/bin/agy"]);
-        expect(limits.credentialFingerprint).toBe(
-          yield* sha256("antigravity-usage cage antigravity"),
-        );
-      }),
-    ),
-  );
-
-  it.effect("reports a missing VM config without running ssh", () =>
-    run(
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const emptyHome = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
-        const { home: wildcardHome } = yield* cageHome("Host *\n  User cage\n");
-        for (const homeDirectory of [emptyHome, wildcardHome]) {
-          const { probe, launches } = yield* fixture(
-            { _tag: "exit", stdout: officialUsage },
-            { instanceId: "antigravity_2", homeDirectory },
-          );
-          const limits = yield* probe;
-          expect(limits.unavailable).toEqual({
-            reason: "probeFailed",
-            message: ANTIGRAVITY_USAGE_MESSAGES.cageConfigMissing,
-          });
-          expect(launches).toEqual([]);
-        }
-      }),
-    ),
-  );
-
-  it.effect("rejects a guest path that the remote shell could reinterpret", () =>
-    run(
-      Effect.gen(function* () {
-        const { home } = yield* cageHome();
-        const { probe, launches } = yield* fixture(
-          { _tag: "exit", stdout: officialUsage },
-          {
-            instanceId: "antigravity_2",
-            homeDirectory: home,
-            environment: { ...BASE_ENVIRONMENT, T3_ANTIGRAVITY_CAGE_AGY_PATH: "agy; rm -rf ~" },
-          },
-        );
-        expect((yield* probe).unavailable?.message).toBe(ANTIGRAVITY_USAGE_MESSAGES.cageAgyMissing);
-        expect(launches).toEqual([]);
-      }),
-    ),
-  );
-
-  it.effect("classifies an unreachable VM, a missing guest CLI, and a missing ssh client", () =>
-    run(
-      Effect.gen(function* () {
-        const { home } = yield* cageHome();
-        const cases = [
-          [
-            { _tag: "exit", code: 255, stderr: SECRETS[4] },
-            ANTIGRAVITY_USAGE_MESSAGES.cageUnreachable,
-          ],
-          [
-            { _tag: "exit", code: 127, stderr: SECRETS[4] },
-            ANTIGRAVITY_USAGE_MESSAGES.cageAgyMissing,
-          ],
-          [{ _tag: "spawnError", reason: "NotFound" }, ANTIGRAVITY_USAGE_MESSAGES.sshMissing],
-        ] as const;
-        for (const [behavior, message] of cases) {
-          const { probe } = yield* fixture(behavior, {
-            instanceId: "antigravity_2",
-            homeDirectory: home,
-          });
-          const limits = yield* probe;
-          expect(limits.unavailable).toEqual({ reason: "probeFailed", message });
-          expectNoSecrets(limits);
-        }
-        // An official error envelope from the guest wins over the exit code.
-        const { probe } = yield* fixture(
-          {
-            _tag: "exit",
-            code: 1,
-            stdout: JSON.stringify({ status: "ERROR", error: "Please log in again" }),
-          },
-          { instanceId: "antigravity_2", homeDirectory: home },
-        );
-        expect((yield* probe).unavailable?.message).toBe(ANTIGRAVITY_USAGE_MESSAGES.signInRequired);
       }),
     ),
   );

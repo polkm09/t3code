@@ -71,10 +71,10 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-test-" });
   const profileDirectory = path.join(root, "profile");
   const projectDirectory = path.join(root, "project");
-  const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+  const conversations = path.join(profileDirectory, "antigravity-cli", "conversations");
   const nativeSessionId = options.sessionId ?? SESSION_ID;
   const sessionBase = path.join(conversations, SESSION_ID);
-  const brainDirectory = path.join(profileDirectory, "antigravity-acp", "brain", SESSION_ID);
+  const brainDirectory = path.join(profileDirectory, "antigravity-cli", "brain", SESSION_ID);
   yield* fs.makeDirectory(projectDirectory, { recursive: true });
   yield* fs.makeDirectory(conversations, { recursive: true });
   yield* fs.writeFileString(path.join(projectDirectory, "keep.txt"), "untouched");

@@ -72,6 +72,8 @@ const browserHelperSource =
   `()=>process.exit(0))`;
 const browserPreflightUrl = "https://example.invalid/t3-antigravity-browser-preflight";
 
+export const ANTIGRAVITY_APP_DATA_DIR = "antigravity-cli";
+
 const removedEnvironmentKeys = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
@@ -213,6 +215,15 @@ function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+export function sanitizeAntigravityEnvironment(baseEnv: NodeJS.ProcessEnv) {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    // Windows treats environment keys as case-insensitive. Remove aliases too.
+    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+  }
+  return environment;
+}
+
 function antigravityEnvironment(
   profile: AntigravityProfile,
   baseEnv: NodeJS.ProcessEnv,
@@ -220,11 +231,7 @@ function antigravityEnvironment(
   runtimeTempDirectory?: string,
   runtimeVersion?: string | null,
 ) {
-  const environment: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    // Windows treats environment keys as case-insensitive. Remove aliases too.
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
-  }
+  const environment = sanitizeAntigravityEnvironment(baseEnv);
   // Put the GCP pair in settings.json because GOOGLE_API_KEY takes precedence in the environment.
   const credential =
     auth.authMethod === "gemini-api-key" && auth.apiKey
@@ -462,7 +469,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   }
 
   const geminiHome = path.resolve(input.profileDirectory);
-  const acpDirectory = path.join(geminiHome, "antigravity-acp");
+  const acpDirectory = path.join(geminiHome, ANTIGRAVITY_APP_DATA_DIR);
   const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
   let caBundlePath: string | undefined;
   if (platform === "linux") {
@@ -582,7 +589,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       input.profile.geminiHome,
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
-      "antigravity-acp",
+      ANTIGRAVITY_APP_DATA_DIR,
     ],
     cwd: input.cwd,
     env: antigravityEnvironment(

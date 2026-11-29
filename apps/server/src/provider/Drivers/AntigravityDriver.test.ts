@@ -348,7 +348,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             "--gemini-dir",
             h.profileDirectory,
             "--app-data-dir",
-            "antigravity-acp",
+            "antigravity-cli",
           ]);
           expect(launch.profileDirectory).toBe(h.profileDirectory);
           expect(launch.forceFileStorage).toBe("1");
@@ -449,7 +449,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             "--gemini-dir",
             h.profileDirectory,
             "--app-data-dir",
-            "antigravity-acp",
+            "antigravity-cli",
           ]);
           expect(
             (yield* h.readRequests)
@@ -682,7 +682,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           instanceId,
         );
         const legacyRoot = path.join(directories.profile, "antigravity-acp", "tmp");
-        for (const root of [directories.runtimeTemp, legacyRoot]) {
+        for (const root of [
+          directories.runtimeTemp,
+          legacyRoot,
+          path.join(directories.profile, "antigravity-cli", "tmp"),
+        ]) {
           const orphan = path.join(root, "run-orphan", "_MEI123", "google3");
           yield* fs.makeDirectory(orphan, { recursive: true });
           yield* fs.writeFileString(path.join(orphan, "payload.bin"), "stale");

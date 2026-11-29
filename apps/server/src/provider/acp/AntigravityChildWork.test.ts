@@ -271,7 +271,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       const sibling = "b468c0e1d2f34a5b6c7d8e9f0a1b2c3d";
       // The record names this child's literal path, but the child directory links to a sibling.
       const linked = yield* makeProfile({ steps: autoApproved });
-      const brain = path.join(linked.profile, "antigravity-acp", "brain");
+      const brain = path.join(linked.profile, "antigravity-cli", "brain");
       yield* fs.rename(path.join(brain, CHILD), path.join(brain, sibling));
       yield* fs.symlink(path.join(brain, sibling), path.join(brain, CHILD));
       const [child] = yield* read(linked.profile, `${ROOT}:1`);
@@ -280,7 +280,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
 
       // This session's database links to another session's records.
       const other = yield* makeProfile({ steps: autoApproved });
-      const conversations = path.join(other.profile, "antigravity-acp", "conversations");
+      const conversations = path.join(other.profile, "antigravity-cli", "conversations");
       const peer = path.join(conversations, "00000000-0000-4000-8000-000000000000.db");
       yield* fs.rename(path.join(conversations, `${ROOT}.db`), peer);
       yield* fs.symlink(peer, path.join(conversations, `${ROOT}.db`));
@@ -352,7 +352,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-detached-" });
       const sibling = "b468c0e1-d2f3-4a5b-6c7d-8e9f0a1b2c3d";
       const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
-        const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+        const file = path.join(profile, "antigravity-cli", "brain", ...segments);
         return fs
           .makeDirectory(path.dirname(file), { recursive: true })
           .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify(value))));
@@ -363,7 +363,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       ) => {
         const file = path.join(
           profile,
-          "antigravity-acp",
+          "antigravity-cli",
           "brain",
           conversationId,
           ".system_generated",
@@ -506,7 +506,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-killed-" });
       const killed = "0a591388-d9d9-439d-a2a0-90932fd25b39";
       const writeJson = (segments: ReadonlyArray<string>, value: unknown) => {
-        const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+        const file = path.join(profile, "antigravity-cli", "brain", ...segments);
         return fs
           .makeDirectory(path.dirname(file), { recursive: true })
           .pipe(Effect.andThen(fs.writeFileString(file, JSON.stringify(value))));
@@ -552,7 +552,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         const workerTwo = "22222222-2222-4000-8000-222222222222";
         const workerKilled = "33333333-3333-4000-8000-333333333333";
         const writeFile = (segments: ReadonlyArray<string>, body: string) => {
-          const file = path.join(profile, "antigravity-acp", "brain", ...segments);
+          const file = path.join(profile, "antigravity-cli", "brain", ...segments);
           return fs
             .makeDirectory(path.dirname(file), { recursive: true })
             .pipe(Effect.andThen(fs.writeFileString(file, body)));
@@ -687,7 +687,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         const write = (segments: ReadonlyArray<string>, body: string) => {
           const file = path.join(
             profile,
-            "antigravity-acp",
+            "antigravity-cli",
             "brain",
             ROOT,
             ".system_generated",
@@ -775,7 +775,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         );
         const transcriptPath = path.join(
           profile,
-          "antigravity-acp",
+          "antigravity-cli",
           "brain",
           ROOT,
           ".system_generated",

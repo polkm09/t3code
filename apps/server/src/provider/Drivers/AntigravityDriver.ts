@@ -48,6 +48,7 @@ import {
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
+  ANTIGRAVITY_APP_DATA_DIR,
 } from "../antigravityAuthSupport.ts";
 import {
   antigravityModelOptions,
@@ -201,6 +202,7 @@ export const AntigravityDriver: ProviderDriver<
     );
     for (const directory of [
       directories.runtimeTemp,
+      path.join(profileDirectory, ANTIGRAVITY_APP_DATA_DIR, "tmp"),
       path.join(profileDirectory, "antigravity-acp", "tmp"),
     ]) {
       const removeRetired = yield* retireAntigravityRuntimeTempDirs(directory).pipe(
@@ -583,10 +585,9 @@ export const AntigravityDriver: ProviderDriver<
         .resolve(settings.binaryPath, processEnvironment)
         .pipe(Effect.option),
       environment: processEnvironment,
-      homeDirectory: yield* HostProcess.HomeDirectory,
+      profileDirectory,
+      authMethod: auth.authMethod,
     }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
       Effect.provideService(Digest.Digest, digest),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
