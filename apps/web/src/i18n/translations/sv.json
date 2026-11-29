@@ -13000,27 +13000,5 @@
       "v": "v"
     },
     " till i Länkade objekt"
-  ],
-  "686bc08a6e1098d6": "Slut",
-  "605d662fa8b3a47a": "Tillgänglig",
-  "0f088414810babb2": "Låg",
-  "097f9e96fdda32fc": "5 timmar",
-  "6b20461acf2eb7ff": "Veckovis",
-  "ed067cc9ecb22d16": "Ej tillgänglig",
-  "527e9fefa1fcd506": "{count, plural, =1 {1 konto} other {{count} konton}}",
-  "02ebc367ae90964f": [
-    "Kontrollerad ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "b0537628ad92ed53": "Inte kontrollerad än",
-  "2abbdb750d966af2": "Klicka på uppdatera för att läsa in kontots gränser.",
-  "70de79bc45c9f94a": "Vid behov · cachas i 30 minuter",
-  "a435e35b0a8cccf7": "Delvis slut",
-  "413896e45e448c0d": "Ej tillämpligt",
-  "4d922636ba324a15": "Pausad",
-  "5e12f0d5a6019e9b": "Blockerad av veckogränsen"
+  ]
 }

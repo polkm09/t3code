@@ -27,7 +27,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
-import { AntigravityUsageRefreshRequested } from "./provider/antigravityUsageLimits.ts";
 import {
   AcpRegistryOperationError,
   CommandId,
@@ -2632,14 +2631,7 @@ export const layerWsRpc = (
                 ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
                 : input.instanceId !== undefined
                   ? providerRegistry.refreshInstance(input.instanceId)
-                  : providerRegistry
-                      .refresh()
-                      .pipe(
-                        Effect.provideService(
-                          AntigravityUsageRefreshRequested,
-                          input.refreshUsageLimits === true,
-                        ),
-                      );
+                  : providerRegistry.refresh();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               for (const instance of instances) {

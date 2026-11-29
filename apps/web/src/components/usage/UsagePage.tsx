@@ -260,7 +260,9 @@ export function UsagePage() {
   ) =>
     serverConfig !== null &&
     ((serverConfig.usageLimitSources?.length ?? 0) > 0 ||
-      serverConfig.providers.some((provider) => provider.enabled));
+      serverConfig.providers.some(
+        (provider) => provider.enabled && provider.driver !== "antigravity",
+      ));
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
     settlePromise(() =>
@@ -273,7 +275,7 @@ export function UsagePage() {
           ) {
             return refreshUsageLimits(
               environmentId,
-              () => refreshProviders({ environmentId, input: { refreshUsageLimits: true } }),
+              () => refreshProviders({ environmentId, input: {} }),
               automatic,
             );
           }
