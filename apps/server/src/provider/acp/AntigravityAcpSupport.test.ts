@@ -13,6 +13,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { isAntigravitySignInRequiredError } from "../antigravityAuthSupport.ts";
 import {
   applyAntigravityAcpModelSelection,
   antigravityClientInfo,
@@ -42,16 +43,19 @@ function makeModelRuntime(
     if (failure) return yield* failure;
     selections.push(model);
   });
-  const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function* (
-    configId: string,
-    value: string | boolean,
-    options?: { readonly allowUnlistedValue?: boolean },
-  ) {
-    selections.push(
-      `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
-    );
-    return { configOptions };
-  });
+  const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(
+    (
+      configId: string,
+      value: string | boolean,
+      options?: { readonly allowUnlistedValue?: boolean },
+    ) =>
+      Effect.sync(() => {
+        selections.push(
+          `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
+        );
+        return { configOptions };
+      }),
+  );
   return {
     runtime: { getConfigOptions: Effect.succeed(configOptions), setModel, setConfigOption },
     selections,
@@ -751,5 +755,14 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
         errorMessage: "Could not read attachment 'screen.png'.",
       });
     }),
+  );
+});
+
+it("recognizes ACP authentication required as an Antigravity sign-in error", () => {
+  expect(isAntigravitySignInRequiredError(EffectAcpErrors.AcpRequestError.authRequired())).toBe(
+    true,
+  );
+  expect(isAntigravitySignInRequiredError(EffectAcpErrors.AcpRequestError.invalidParams())).toBe(
+    false,
   );
 });

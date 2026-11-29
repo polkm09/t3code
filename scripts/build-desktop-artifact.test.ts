@@ -635,6 +635,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             undefined,
             undefined,
           );
+          assert.equal(config.productName, version === "0.1.0" ? "T3" : "T3 Code (Nightly)");
           const mac = config.mac as { extendInfo: Record<string, unknown> };
           for (const key of [
             "NSCalendarsUsageDescription",

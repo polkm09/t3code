@@ -1,3 +1,4 @@
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
 
@@ -29,6 +30,18 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
   "Sign in to Antigravity in Settings before you continue.";
+export const ANTIGRAVITY_FAKE_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+export const ANTIGRAVITY_TERMINAL_LOGIN_METHOD = "terminal-login";
+
+/** Whether a runtime supports file storage and terminal login without fake SSH. */
+function antigravitySupportsTerminalLogin(version: string | null | undefined): boolean {
+  const normalized = version?.trim().replace(/^agy_acp_server_/, "");
+  return (
+    normalized !== undefined &&
+    parseSemver(normalized) !== null &&
+    compareSemverVersions(normalized, "1.5.17") >= 0
+  );
+}
 
 const maxAuthorizationUrlLength = 16_384;
 const maxBrowserHelperLineLength =
@@ -73,6 +86,7 @@ const removedEnvironmentKeys = new Set([
   "AGY_ACP_ENABLE_OAUTH",
   "GEMINI_HOME",
   "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
   "AGY_CLI_DISABLE_AUTO_UPDATE",
   "BROWSER",
   "PYTHONUNBUFFERED",
@@ -204,6 +218,7 @@ function antigravityEnvironment(
   baseEnv: NodeJS.ProcessEnv,
   auth: AntigravityAuthConfig,
   runtimeTempDirectory?: string,
+  runtimeVersion?: string | null,
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
@@ -219,6 +234,8 @@ function antigravityEnvironment(
         : {};
   // Each launch unpacks about 1 GB; use T3-owned temp so the driver can reclaim files after force-kill.
   const tempDirectory = runtimeTempDirectory ?? profile.tempDirectory;
+  const needsFakeSsh =
+    auth.authMethod === "oauth-personal" && !antigravitySupportsTerminalLogin(runtimeVersion);
   return {
     ...environment,
     ...credential,
@@ -227,10 +244,15 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and keeps Google sign-ins in one OS keyring
-    // entry for every profile, unless it believes it runs over SSH. Sign-in then uses `--login`.
+    // 1.5.17+ keeps tokens in the profile via AGY_CLI_FORCE_FILE_TOKEN_STORAGE and avoids browser
+    // popups via ACP `terminal-login`; older or unversioned runtimes still rely on SSH detection.
     ...(auth.authMethod === "oauth-personal"
-      ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+      ? {
+          AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+          ...(needsFakeSsh
+            ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || ANTIGRAVITY_FAKE_SSH_CONNECTION }
+            : {}),
+        }
       : {}),
     GEMINI_HOME: profile.geminiHome,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
@@ -545,7 +567,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
 });
 
 export function buildAntigravityAcpSpawnInput(input: {
-  readonly installation: { readonly executablePath: string };
+  readonly installation: { readonly executablePath: string; readonly version?: string | null };
   readonly profile: AntigravityProfile;
   readonly cwd: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -568,6 +590,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       input.baseEnv ?? process.env,
       input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
       input.runtimeTempDirectory,
+      input.installation.version,
     ),
     extendEnv: false,
   };

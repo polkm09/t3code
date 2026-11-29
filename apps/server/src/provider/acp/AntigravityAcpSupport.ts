@@ -20,6 +20,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import {
+  ANTIGRAVITY_TERMINAL_LOGIN_METHOD,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
@@ -119,11 +120,17 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   EffectAcpErrors.AcpError,
   SecureRandom.SecureRandom | Scope.Scope
 > {
+  const authMethod = input.authMethod ?? "oauth-personal";
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...input,
-      authMethodId: input.authMethod ?? "oauth-personal",
+      authMethodId: ({ authMethods }) =>
+        authMethod === "oauth-personal" &&
+        authMethods?.some((method) => method.id === ANTIGRAVITY_TERMINAL_LOGIN_METHOD)
+          ? ANTIGRAVITY_TERMINAL_LOGIN_METHOD
+          : authMethod,
       authenticateEagerly: true,
+      authenticateOnAuthRequired: false,
       resumeMethod: "resume",
       cancelBehavior: "wait-for-prompt",
       clientInfo: antigravityClientInfo(input.runtimeVersion),
@@ -131,6 +138,9 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
         antigravitySessionMeta(initializeResult, input.sessionSystemPromptAppend),
       clientCapabilities: {
         ...input.clientCapabilities,
+        ...(authMethod === "oauth-personal"
+          ? { auth: { ...input.clientCapabilities?.auth, terminal: true } }
+          : {}),
         // Advertising writes swaps the agent's diff edits for whole-file client_edit_file.
         fs: {
           readTextFile: input.clientFileReads === true,

@@ -190,6 +190,59 @@ describe("UsageLimitsPooled Antigravity accounts", () => {
     await expect.element(screen.getByText("ChatGPT Work on Desk")).toBeVisible();
   });
 
+  it("shows a paused 5-hour window when the weekly quota is exhausted", async () => {
+    await using screen = await render(
+      <UsageLimitsPooled
+        presentations={presentationsWith([
+          antigravity("antigravity", "pxf1229", {
+            ...hostLimits,
+            windows: [
+              {
+                id: "3p-5h",
+                label: "Claude and GPT · 5-hour",
+                kind: "session",
+                usedPercent: 0,
+                resetsAt: "2026-10-25T18:00:00.000Z",
+                disabled: true,
+              },
+              {
+                id: "3p-weekly",
+                label: "Claude and GPT · Weekly",
+                kind: "weekly",
+                usedPercent: 100,
+              },
+            ],
+          }),
+          antigravity("antigravity_2", "cloud.pxf", {
+            checkedAt,
+            windows: [
+              {
+                id: "3p-5h",
+                label: "Claude and GPT · 5-hour",
+                kind: "session",
+                usedPercent: 0,
+                disabled: true,
+              },
+            ],
+          }),
+        ])}
+        now={now}
+      />,
+    );
+
+    await expect.element(screen.getByText("5-hour", { exact: true }).first()).toBeVisible();
+    await expect.element(screen.getByText("Not applicable").first()).toBeVisible();
+    await expect.element(screen.getByText("Blocked by weekly limit").first()).toBeVisible();
+    await expect.element(screen.getByText("resets in 2h 0m")).toBeVisible();
+    await expect.element(screen.getByRole("meter", { name: "Weekly" })).toBeVisible();
+    await expect.element(screen.getByText("0% left")).toBeVisible();
+    await expect.element(screen.getByText("100% left")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Partly exhausted")).not.toBeInTheDocument();
+    // An account with only paused windows must not show Available even when usedPercent is 0.
+    await expect.element(screen.getByText("Available")).not.toBeInTheDocument();
+    expect(screen.getByText("Paused").elements()).toHaveLength(3);
+  });
+
   it("keeps one account's failure on its own card", async () => {
     await using screen = await render(
       <UsageLimitsPooled

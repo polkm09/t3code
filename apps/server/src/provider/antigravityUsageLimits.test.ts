@@ -311,7 +311,7 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
     ),
   );
 
-  it.effect("skips disabled buckets and missing or out-of-range fractions", () =>
+  it.effect("keeps disabled buckets and skips active buckets with invalid fractions", () =>
     run(
       Effect.gen(function* () {
         const { probe } = yield* fixture({
@@ -325,6 +325,14 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
                   name: "x",
                   window: "weekly",
                   remaining_fraction: 0.5,
+                  disabled: true,
+                },
+                { id: "disabled-missing", name: "x", window: "5h", disabled: true },
+                {
+                  id: "disabled-invalid",
+                  name: "x",
+                  window: "5h",
+                  remaining_fraction: "invalid",
                   disabled: true,
                 },
                 { id: "missing", name: "x", window: "5h" },
@@ -342,27 +350,40 @@ describe("Antigravity usage limits via the official CLI on the host", () => {
           ]),
         });
         expect((yield* probe).windows).toEqual([
+          {
+            id: "disabled-invalid",
+            label: "Gemini · 5-hour",
+            kind: "session",
+            usedPercent: 100,
+            disabled: true,
+            windowDurationMins: 300,
+          },
+          {
+            id: "disabled-missing",
+            label: "Gemini · 5-hour",
+            kind: "session",
+            usedPercent: 100,
+            disabled: true,
+            windowDurationMins: 300,
+          },
+          {
+            id: "disabled",
+            label: "Gemini · Weekly",
+            kind: "weekly",
+            usedPercent: 50,
+            disabled: true,
+            windowDurationMins: 10080,
+          },
           { id: "monthly", label: "Gemini · Monthly Credits", kind: "other", usedPercent: 75 },
         ]);
       }),
     ),
   );
 
-  it.effect("reports no quota when every bucket is disabled or the groups are empty", () =>
+  it.effect("reports no quota when the groups are empty", () =>
     run(
       Effect.gen(function* () {
-        for (const groups of [
-          [],
-          [{ name: "Gemini", buckets: [] }],
-          [
-            {
-              name: "Gemini",
-              buckets: [
-                { id: "a", name: "a", window: "5h", remaining_fraction: 1, disabled: true },
-              ],
-            },
-          ],
-        ]) {
+        for (const groups of [[], [{ name: "Gemini", buckets: [] }]]) {
           const { probe } = yield* fixture({ _tag: "exit", stdout: usage(groups) });
           const limits = yield* probe;
           expect(limits.windows).toEqual([]);

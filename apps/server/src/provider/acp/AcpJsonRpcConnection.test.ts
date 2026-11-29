@@ -781,6 +781,47 @@ describe("AcpSessionRuntime", () => {
     );
   });
 
+  it.effect(
+    "authenticates with callback-selected authMethodId and retries session/new on -32000 by default",
+    () => {
+      const requestEvents: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+      return Effect.gen(function* () {
+        const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;
+        yield* runtime.start();
+
+        expect(
+          requestEvents.filter((event) => event.status === "started").map((event) => event.method),
+        ).toEqual(["initialize", "session/new", "authenticate", "session/new"]);
+        const authRequest = requestEvents.find(
+          (event) => event.status === "started" && event.method === "authenticate",
+        );
+        expect(authRequest?.payload).toMatchObject({ methodId: "test" });
+      }).pipe(
+        Effect.provide(
+          AcpSessionRuntime.layer({
+            authMethodId: (initializeResult) => initializeResult.authMethods?.[0]?.id,
+            spawn: {
+              command: mockAgentCommand,
+              args: mockAgentArgs,
+              env: {
+                T3_ACP_AUTH_METHOD_ID: "test",
+                T3_ACP_SESSION_SETUP_AUTH_REQUIRED: "1",
+              },
+            },
+            cwd: process.cwd(),
+            clientInfo: { name: "t3-test", version: "0.0.0" },
+            requestLogger: (event) =>
+              Effect.sync(() => {
+                requestEvents.push(event);
+              }),
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+    },
+  );
+
   it.effect("starts a session, prompts, and emits normalized events against the mock agent", () =>
     Effect.gen(function* () {
       const runtime = yield* AcpSessionRuntime.AcpSessionRuntime;

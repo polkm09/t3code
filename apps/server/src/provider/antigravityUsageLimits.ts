@@ -64,7 +64,7 @@ const UsageBucket = Schema.Struct({
   id: Schema.NonEmptyString,
   name: Schema.optional(Schema.NullOr(Schema.String)),
   window: Schema.optional(Schema.NullOr(Schema.String)),
-  remaining_fraction: Schema.optional(Schema.NullOr(Schema.Number)),
+  remaining_fraction: Schema.optional(Schema.Unknown),
   reset_time: Schema.optional(Schema.NullOr(Schema.String)),
   disabled: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
@@ -220,17 +220,11 @@ function antigravityCliUsageWindows(
   for (const group of response.command?.data.groups ?? []) {
     const family = groupLabel(group.name);
     for (const bucket of group.buckets) {
-      if (bucket.disabled === true) continue;
+      const disabled = bucket.disabled === true;
       const fraction = bucket.remaining_fraction;
-      if (
-        fraction === null ||
-        fraction === undefined ||
-        !Number.isFinite(fraction) ||
-        fraction < 0 ||
-        fraction > 1
-      ) {
-        continue;
-      }
+      const validFraction =
+        typeof fraction === "number" && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1;
+      if (!validFraction && !disabled) continue;
       if (windows.has(bucket.id)) continue;
       const window = bucket.window?.trim().toLowerCase();
       const kind: ServerProviderUsageWindow["kind"] =
@@ -241,7 +235,8 @@ function antigravityCliUsageWindows(
         id: bucket.id,
         label: family ? `${family} · ${label}` : label,
         kind,
-        usedPercent: (1 - fraction) * 100,
+        usedPercent: validFraction ? (1 - fraction) * 100 : 100,
+        ...(disabled ? { disabled } : {}),
         ...(resetsAt ? { resetsAt } : {}),
         ...(kind === "weekly"
           ? { windowDurationMins: 10080 }

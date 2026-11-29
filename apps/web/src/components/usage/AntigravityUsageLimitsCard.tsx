@@ -121,6 +121,7 @@ function WindowRow({
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const remaining = remainingPercent(window);
   const tone = toneFor(remaining);
+  const disabled = window.disabled === true;
   const resetsIn = formatResetsIn(window, now, m);
   const label =
     window.kind === "session"
@@ -133,25 +134,40 @@ function WindowRow({
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
         <span className="flex items-center gap-2">
-          <span className={cn("text-base font-semibold tabular-nums", TONE_TEXT[tone])}>
-            {gt("{remaining}% left", { remaining })}
-          </span>
-          <StatusBadge remaining={remaining} />
+          {disabled ? (
+            <>
+              <span className="text-sm text-muted-foreground">{gt("Not applicable")}</span>
+              <Badge variant="secondary" size="sm">
+                {gt("Paused", { $context: "usage quota status" })}
+              </Badge>
+            </>
+          ) : (
+            <>
+              <span className={cn("text-base font-semibold tabular-nums", TONE_TEXT[tone])}>
+                {gt("{remaining}% left", { remaining })}
+              </span>
+              <StatusBadge remaining={remaining} />
+            </>
+          )}
         </span>
       </div>
       <div
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={remaining}
+        role={disabled ? undefined : "meter"}
+        aria-hidden={disabled || undefined}
+        aria-label={disabled ? undefined : label}
+        aria-valuemin={disabled ? undefined : 0}
+        aria-valuemax={disabled ? undefined : 100}
+        aria-valuenow={disabled ? undefined : remaining}
         className="h-1.5 overflow-hidden rounded-full bg-muted"
       >
         <div
           className={cn("h-full rounded-full", TONE_BAR[tone])}
-          style={{ width: `${remaining}%` }}
+          style={{ width: `${disabled ? 0 : remaining}%` }}
         />
       </div>
+      {disabled ? (
+        <span className="text-xs text-muted-foreground">{gt("Blocked by weekly limit")}</span>
+      ) : null}
       {window.resetsAt ? (
         <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
           <span>{resetsIn}</span>
@@ -179,8 +195,11 @@ function AccountCard({
   const limits = provider.usageLimits;
   const windows = limits?.windows ?? [];
   const groups = groupWindows(windows);
-  const lowest = windows.length > 0 ? Math.min(...windows.map(remainingPercent)) : null;
-  const highest = Math.max(0, ...windows.map(remainingPercent));
+  const activeWindows = windows.filter((window) => !window.disabled);
+  const allDisabled = windows.length > 0 && activeWindows.length === 0;
+  const remaining = activeWindows.map(remainingPercent);
+  const lowest = remaining.length > 0 ? Math.min(...remaining) : null;
+  const highest = Math.max(0, ...remaining);
   const source = usageSource(provider.instanceId, limits?.usageSource);
   const name = provider.displayName?.trim() || provider.instanceId;
   return (
@@ -212,6 +231,10 @@ function AccountCard({
           </Badge>
         ) : lowest !== null ? (
           <StatusBadge remaining={lowest} />
+        ) : allDisabled ? (
+          <Badge variant="secondary" size="sm">
+            {gt("Paused", { $context: "usage quota status" })}
+          </Badge>
         ) : limits?.unavailable ? (
           <Badge variant="error" size="sm">
             {gt("Unavailable", { $context: "usage quota status" })}
