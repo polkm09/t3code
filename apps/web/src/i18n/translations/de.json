@@ -12993,5 +12993,27 @@
       "v": "v"
     },
     " weitere unter Verknüpfte Elemente"
-  ]
+  ],
+  "686bc08a6e1098d6": "Aufgebraucht",
+  "605d662fa8b3a47a": "Verfügbar",
+  "0f088414810babb2": "Niedrig",
+  "097f9e96fdda32fc": "5 Stunden",
+  "6b20461acf2eb7ff": "Wöchentlich",
+  "ed067cc9ecb22d16": "Nicht verfügbar",
+  "527e9fefa1fcd506": "{count, plural, =1 {1 Konto} other {{count} Konten}}",
+  "02ebc367ae90964f": [
+    "Geprüft ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "b0537628ad92ed53": "Noch nicht geprüft",
+  "2abbdb750d966af2": "Klicke auf Aktualisieren, um die Limits dieses Kontos zu laden.",
+  "70de79bc45c9f94a": "Bei Bedarf · 30 Minuten zwischengespeichert",
+  "a435e35b0a8cccf7": "Teilweise aufgebraucht",
+  "413896e45e448c0d": "Nicht anwendbar",
+  "4d922636ba324a15": "Pausiert",
+  "5e12f0d5a6019e9b": "Durch das Wochenlimit blockiert"
 }

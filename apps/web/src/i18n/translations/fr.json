@@ -12993,5 +12993,27 @@
       "v": "v"
     },
     " de plus dans Éléments associés"
-  ]
+  ],
+  "686bc08a6e1098d6": "Épuisé",
+  "605d662fa8b3a47a": "Disponible",
+  "0f088414810babb2": "Faible",
+  "097f9e96fdda32fc": "5 heures",
+  "6b20461acf2eb7ff": "Hebdomadaire",
+  "ed067cc9ecb22d16": "Indisponible",
+  "527e9fefa1fcd506": "{count, plural, =1 {1 compte} other {{count} comptes}}",
+  "02ebc367ae90964f": [
+    "Vérifié ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "b0537628ad92ed53": "Pas encore vérifié",
+  "2abbdb750d966af2": "Cliquez sur Actualiser pour charger les limites de ce compte.",
+  "70de79bc45c9f94a": "À la demande · mis en cache 30 minutes",
+  "a435e35b0a8cccf7": "Partiellement épuisé",
+  "413896e45e448c0d": "Non applicable",
+  "4d922636ba324a15": "En pause",
+  "5e12f0d5a6019e9b": "Bloqué par la limite hebdomadaire"
 }
