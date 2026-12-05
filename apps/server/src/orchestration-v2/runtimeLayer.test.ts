@@ -1,3 +1,4 @@
+import * as ScratchDirectoryCleanup from "./ScratchDirectoryCleanup.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { PullRequestUnavailableError, SourceControlProviderKind } from "@t3tools/contracts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
@@ -457,6 +458,20 @@ const bootedSimulatorHost = DeviceHost.DeviceHost.of({
   stopAgent: Effect.void,
   stop: Effect.void,
 });
+const scratchDeletionProjectId = ProjectId.make("scratch-deletion-project");
+const layerScratchDeletionFolders = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    return Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      scratchRoot: Effect.succeedSome(
+        ManagedProjectFolders.scratchFolderRoot(config.baseDir, path),
+      ),
+      isScratchProject: (id) => Effect.succeed(id === scratchDeletionProjectId),
+      namedProjectsRoot: "/projects",
+    });
+  }),
+);
 const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
   Layer.provideMerge(layerScheduledTasksTest),
   Layer.provideMerge(
@@ -502,6 +517,13 @@ const layerProjectDeletionTest = Layer.mergeAll(
       normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
     }),
   ),
+  Layer.provide(
+    ScratchDirectoryCleanup.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(layerScratchDeletionFolders, ProjectionStore.layer, ProjectStore.layer),
+      ),
+    ),
+  ),
   Layer.provideMerge(layerResourceCleanupTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
@@ -516,6 +538,74 @@ const layerProjectDeletionTest = Layer.mergeAll(
 );
 
 it.layer(layerProjectDeletionTest)("project deletion during thread commands", (it) => {
+  it.effect("only purges eligible Scratch folders when the delete command opts in", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const root = ManagedProjectFolders.scratchFolderRoot(config.baseDir, path);
+      const ordinary = ProjectId.make("scratch-deletion-ordinary-project");
+      const ordinaryFolder = path.join(root, "ordinary-project");
+      for (const [projectId, workspaceRoot] of [
+        [scratchDeletionProjectId, root],
+        [ordinary, ordinaryFolder],
+      ] as const) {
+        yield* projects.create({
+          commandId: CommandId.make(`scratch-delete-create:${projectId}`),
+          projectId,
+          title: "Scratch deletion fixture",
+          workspaceRoot,
+        });
+      }
+      const createThread = (name: string, projectId: ProjectId, worktreePath: string) =>
+        orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`scratch-delete-create:${name}`),
+          threadId: ThreadId.make(name),
+          createdBy: "user",
+          creationSource: "web",
+          projectId,
+          title: name,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath,
+        });
+      for (const [name, optedIn, retained] of [
+        ["opted-in", true, false],
+        ["omitted", undefined, true],
+        ["opted-out", false, true],
+        ["ordinary-project", true, true],
+        ["outside", true, true],
+        ["shared", true, true],
+      ] as const) {
+        const folder = path.join(name === "outside" ? config.baseDir : root, name);
+        yield* fs.makeDirectory(folder, { recursive: true });
+        const generated = path.join(folder, "generated.txt");
+        yield* fs.writeFileString(generated, "generated");
+        yield* createThread(
+          name,
+          name === "ordinary-project" ? ordinary : scratchDeletionProjectId,
+          folder,
+        );
+        if (name === "shared")
+          yield* createThread("sharing-thread", scratchDeletionProjectId, folder);
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`scratch-delete:${name}`),
+          threadId: ThreadId.make(name),
+          ...(optedIn === undefined ? {} : { deleteScratchDirectory: optedIn }),
+        });
+        yield* worker.drain();
+        assert.equal(yield* fs.exists(generated), retained, name);
+      }
+    }),
+  );
+
   it.effect.each(["thread", "project"] as const)(
     "deleting a %s removes its thread-bound automations through the effect worker",
     (deletion) =>

@@ -1,3 +1,4 @@
+import { confirmThreadDeletion } from "../confirmThreadDeletion";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
@@ -52,7 +53,7 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
-import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+import { canTurnThreadIntoProject, isScratchThread, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown) {
   toastManager.add(
@@ -341,19 +342,20 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "delete": {
+          let deleteScratchDirectory = false;
           if (confirmThreadDelete) {
-            const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(
-                [
-                  m(msg('Delete thread "{title}"?', { title: thread.title })),
-                  m(msg("This permanently clears conversation history for this thread.")),
-                ].join("\n"),
-                { variant: "destructive" },
-              ),
+            const confirmed = await confirmThreadDeletion(
+              api,
+              [
+                m(msg('Delete thread "{title}"?', { title: thread.title })),
+                m(msg("This permanently clears conversation history for this thread.")),
+              ].join("\n"),
+              isScratchThread(threadRef),
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
+            deleteScratchDirectory = confirmed.value.deleteScratchDirectory;
           }
-          const deleted = await deleteThread(threadRef);
+          const deleted = await deleteThread(threadRef, { deleteScratchDirectory });
           if (
             deleted._tag === "Failure" &&
             !isAtomCommandInterrupted(deleted) &&

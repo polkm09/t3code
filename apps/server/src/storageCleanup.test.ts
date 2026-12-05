@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
@@ -487,7 +488,7 @@ const cleanupFixture = (
         sqlOverride ??
           (((strings: TemplateStringsArray) =>
             Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
+              /WITH RECURSIVE retained_(?:checkpoint_)?threads/.test(strings.join(""))
                 ? []
                 : openSessionCwd !== null &&
                     strings.join("").includes("projection_provider_sessions")
@@ -4111,6 +4112,162 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.live("cleans expired provider caches and preserves live sessions and protected files", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const sql = ((strings: TemplateStringsArray) =>
+          Effect.succeed(
+            strings.join("").includes("SELECT thread_id AS id")
+              ? [
+                  { id: "live-thread" },
+                  { id: "native-session" },
+                  { id: "01912345-abcd-7123-8abc-123456789abc" },
+                ]
+              : [],
+          )) as unknown as SqlClient.SqlClient;
+        const { service, fs, config } = yield* cleanupFixture(
+          {
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            providerCacheAfterDays: 7,
+          },
+          sql,
+        );
+        const obsolete = [
+          "logs/provider/events.deleted.log",
+          "providers/antigravity/default/antigravity-cli/conversations/expired",
+          "providers/codex/default/shadow/sessions/expired.jsonl",
+          "providers/codex/default/shadow/sessions/2026/01/01/rollout-2026-01-01T00-00-00-deleted-session.jsonl",
+          "providers/other/default/cache/expired",
+        ];
+        const protectedFiles = [
+          "logs/provider/events._global.log",
+          "logs/provider/events.live-thread.log",
+          "providers/codex/default/shadow/sessions/2026/01/01/rollout-2026-01-01T00-00-00-native-session.jsonl",
+          "providers/codex/default/shadow/sessions/2026/01/02/rollout-2026-01-02T12-34-56-01912345-abcd-7123-8abc-123456789abc.jsonl",
+          "providers/other/default/cache/native-session.json",
+          "providers/other/default/cache/auth.json",
+          "providers/other/default/cache/data.db",
+          "providers/other/default/config/settings.json",
+        ];
+        for (const relative of [...obsolete, ...protectedFiles]) {
+          const target = config.stateDir + "/" + relative;
+          yield* fs.makeDirectory(target.slice(0, target.lastIndexOf("/")), { recursive: true });
+          yield* fs.writeFileString(target, "test");
+          yield* fs.utimes(target, 1, 1);
+        }
+        for (const dir of [
+          "providers/codex/default/shadow/sessions/2026/01/01",
+          "providers/codex/default/shadow/sessions/2026/01/02",
+          "providers/codex/default/shadow/sessions/2026/01",
+          "providers/codex/default/shadow/sessions/2026",
+        ]) {
+          yield* fs.utimes(config.stateDir + "/" + dir, 1, 1);
+        }
+        const fresh = config.stateDir + "/logs/provider/events.fresh.log";
+        yield* fs.writeFileString(fresh, "fresh");
+        const outside = yield* fs.makeTempFileScoped();
+        yield* fs.utimes(outside, 1, 1);
+        const link = config.stateDir + "/providers/other/default/cache/linked";
+        yield* fs.symlink(outside, link);
+        const report = yield* service.runNow;
+        expect(report.bytesFreed).toBe(20);
+        for (const relative of obsolete) {
+          expect(yield* fs.exists(config.stateDir + "/" + relative)).toBe(false);
+        }
+        for (const relative of protectedFiles) {
+          expect(yield* fs.exists(config.stateDir + "/" + relative)).toBe(true);
+        }
+        expect(yield* fs.exists(fresh)).toBe(true);
+        expect(yield* fs.exists(outside)).toBe(true);
+        expect((yield* fs.lstat(link)).type).toBe("SymbolicLink");
+      }),
+    ),
+  );
+
+  it.live.each([false, true])("compacts a real SQLite database only when enabled (%s)", (enabled) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        yield* Effect.gen(function* () {
+          const sqlite = yield* SqlClient.SqlClient;
+          yield* sqlite`PRAGMA journal_mode = WAL`;
+          yield* sqlite`CREATE TABLE cleanup_test (payload BLOB)`;
+          yield* sqlite`INSERT INTO cleanup_test VALUES (zeroblob(524288))`;
+          yield* sqlite`DELETE FROM cleanup_test`;
+          yield* sqlite`PRAGMA wal_checkpoint(TRUNCATE)`;
+          const statements: string[] = [];
+          const sql = ((strings: TemplateStringsArray) => {
+            const statement = strings.join("");
+            if (!/^(PRAGMA|VACUUM)/.test(statement)) return Effect.succeed([]);
+            return Effect.suspend(() => {
+              statements.push(statement);
+              return sqlite.unsafe(statement);
+            });
+          }) as unknown as SqlClient.SqlClient;
+          const { service, fs } = yield* cleanupFixture(
+            {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              compactDatabase: enabled,
+            },
+            sql,
+          );
+          const before = (yield* fs.stat(config.dbPath)).size;
+          const report = yield* service.runNow;
+          const after = (yield* fs.stat(config.dbPath)).size;
+          expect(statements).toEqual(
+            enabled
+              ? [
+                  "PRAGMA freelist_count",
+                  "PRAGMA wal_checkpoint(TRUNCATE)",
+                  "VACUUM",
+                  "PRAGMA wal_checkpoint(TRUNCATE)",
+                ]
+              : [],
+          );
+          expect(report.bytesFreed).toBe(Number(before - after));
+          expect(report.bytesFreed > 0).toBe(enabled);
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: config.dbPath })));
+      }),
+    ),
+  );
+
+  it.live("checkpoints non-empty WAL without running VACUUM when freelist_count is zero", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        yield* Effect.gen(function* () {
+          const sqlite = yield* SqlClient.SqlClient;
+          yield* sqlite`PRAGMA journal_mode = WAL`;
+          yield* sqlite`PRAGMA wal_autocheckpoint = 0`;
+          yield* sqlite`CREATE TABLE wal_only_test (payload BLOB)`;
+          yield* sqlite`INSERT INTO wal_only_test VALUES (zeroblob(65536))`;
+          const statements: string[] = [];
+          const sql = ((strings: TemplateStringsArray) => {
+            const statement = strings.join("");
+            if (!/^(PRAGMA|VACUUM)/.test(statement)) return Effect.succeed([]);
+            return Effect.suspend(() => {
+              statements.push(statement);
+              return sqlite.unsafe(statement);
+            });
+          }) as unknown as SqlClient.SqlClient;
+          const { service, fs } = yield* cleanupFixture(
+            {
+              ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+              compactDatabase: true,
+            },
+            sql,
+          );
+          const walBefore = (yield* fs.stat(config.dbPath + "-wal")).size;
+          expect(Number(walBefore)).toBeGreaterThan(0);
+          yield* service.runNow;
+          expect(statements).toEqual(["PRAGMA freelist_count", "PRAGMA wal_checkpoint(TRUNCATE)"]);
+          const walAfter = (yield* fs.stat(config.dbPath + "-wal")).size;
+          expect(Number(walAfter)).toBe(0);
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: config.dbPath })));
+      }),
+    ),
+  );
+
   it.live("aggregates expired artifacts and rotated logs while retaining current logs", () =>
     runCleanupTest(
       Effect.gen(function* () {

@@ -436,6 +436,8 @@ function CleanupSection() {
     return (
       settings.storageCleanup.browserArtifactsAfterDays !== null ||
       settings.storageCleanup.logsAfterDays !== null ||
+      settings.storageCleanup.providerCacheAfterDays !== null ||
+      settings.storageCleanup.compactDatabase ||
       enabled(resolveWorktreeCleanup(settings, null)) ||
       Object.values(settings.projectSettingsOverrides).some(
         (override) =>
@@ -965,6 +967,40 @@ export function StorageCleanupSections() {
             }
           />
         </AnimatedHeight>
+        <AnimatedHeight>
+          <SettingsRow
+            title={gt("Delete old provider caches")}
+            managedPaths={["storageCleanup.providerCacheAfterDays"]}
+            description={gt(
+              "Delete old session caches and event logs for all connected providers. Keep login credentials and active sessions.",
+            )}
+            serverScoped
+            control={
+              <RetentionControl
+                label={gt("Delete old provider caches")}
+                value={settings.providerCacheAfterDays}
+                onChange={(providerCacheAfterDays, onFailed) =>
+                  update({ providerCacheAfterDays }, { onFailed })
+                }
+              />
+            }
+          />
+        </AnimatedHeight>
+        <SettingsRow
+          title={gt("Compact database")}
+          managedPaths={["storageCleanup.compactDatabase"]}
+          description={gt(
+            "Reclaim database space left by deleted sessions during scheduled and manual cleanup.",
+          )}
+          serverScoped
+          control={
+            <Switch
+              aria-label={gt("Compact database")}
+              checked={settings.compactDatabase}
+              onCheckedChange={(compactDatabase) => update({ compactDatabase }, {})}
+            />
+          }
+        />
       </SettingsSection>
       <CleanupSection />
       {databaseStorageNotice}

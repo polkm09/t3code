@@ -1,3 +1,4 @@
+import { confirmThreadDeletion } from "../confirmThreadDeletion";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   parseScopedThreadKey,
@@ -277,9 +278,17 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
 export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   const thread = readThreadShell(threadRef);
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
-  if (!thread?.worktreePath || config?.environment.capabilities.threadProjectFromScratch !== true) {
-    return false;
-  }
+  return (
+    config?.environment.capabilities.threadProjectFromScratch === true &&
+    !!thread?.worktreePath &&
+    isScratchThread(threadRef)
+  );
+}
+
+export function isScratchThread(threadRef: ScopedThreadRef): boolean {
+  const thread = readThreadShell(threadRef);
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
+  if (!thread || !config) return false;
   const project = readProject({
     environmentId: threadRef.environmentId,
     projectId: thread.projectId,
@@ -473,7 +482,7 @@ export function useThreadActions() {
 
   const deleteThread = async (
     target: ScopedThreadRef,
-    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
+    opts: { deletedThreadKeys?: ReadonlySet<string>; deleteScratchDirectory?: boolean } = {},
   ) => {
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
@@ -495,7 +504,10 @@ export function useThreadActions() {
       }
       const result = await deleteThreadMutation({
         environmentId: target.environmentId,
-        input: { threadId: target.threadId },
+        input: {
+          threadId: target.threadId,
+          ...(opts.deleteScratchDirectory === true ? { deleteScratchDirectory: true } : {}),
+        },
       });
       if (result._tag === "Success") {
         for (const ref of [
@@ -637,7 +649,10 @@ export function useThreadActions() {
     });
     const deleteResult = await deleteThreadMutation({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
+      input: {
+        threadId: threadRef.threadId,
+        ...(opts.deleteScratchDirectory === true ? { deleteScratchDirectory: true } : {}),
+      },
     }).finally(stopWatchingHistory);
     if (deleteResult._tag === "Failure") {
       return deleteResult;
@@ -1034,18 +1049,18 @@ export function useThreadActions() {
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
 
+    let deleteScratchDirectory = false;
     if (confirmThreadDelete && localApi) {
       const title = resolved?.thread.title ?? knownTitle ?? null;
-      const confirmationResult = await settlePromise(() =>
-        localApi.dialogs.confirm(
-          [
-            title === null
-              ? m(msg('Delete thread "this thread"?'))
-              : m(msg('Delete thread "{title}"?', { title })),
-            m(msg("This permanently clears conversation history for this thread.")),
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
+      const confirmationResult = await confirmThreadDeletion(
+        localApi,
+        [
+          title === null
+            ? m(msg('Delete thread "this thread"?'))
+            : m(msg('Delete thread "{title}"?', { title })),
+          m(msg("This permanently clears conversation history for this thread.")),
+        ].join("\n"),
+        isScratchThread(target),
       );
       if (confirmationResult._tag === "Failure") {
         return confirmationResult;
@@ -1053,9 +1068,10 @@ export function useThreadActions() {
       if (!confirmationResult.value) {
         return AsyncResult.success(undefined);
       }
+      deleteScratchDirectory = confirmationResult.value.deleteScratchDirectory;
     }
 
-    return deleteThread(target);
+    return deleteThread(target, { deleteScratchDirectory });
   };
 
   return {

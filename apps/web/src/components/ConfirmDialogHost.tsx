@@ -1,5 +1,5 @@
 import { msg, T, useMessages } from "gt-react";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 import {
   completeConfirmDialogClose,
@@ -68,7 +68,8 @@ export function ConfirmDialogHost() {
   const confirmVariant = state.status === "idle" ? "default" : state.variant;
   const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
   const onCancel = () => respondToConfirmDialog(false);
-  const onConfirm = () => respondToConfirmDialog(true);
+  const checkbox = useRef<HTMLInputElement>(null);
+  const onConfirm = () => respondToConfirmDialog(true, checkbox.current?.checked ?? false);
 
   return (
     <AlertDialog
@@ -89,6 +90,12 @@ export function ConfirmDialogHost() {
             </AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>
+        {state.status === "confirming" && state.checkbox ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input ref={checkbox} type="checkbox" />
+            {state.checkbox.label}
+          </label>
+        ) : null}
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>
