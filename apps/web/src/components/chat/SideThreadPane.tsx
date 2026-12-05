@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
+import { isScratchThread } from "../../hooks/useThreadActions";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
@@ -94,6 +95,9 @@ export default function SideThreadPane(props: {
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const deleteScratchFilesOnThreadDelete = useClientSettings(
+    (settings) => settings.deleteScratchFilesOnThreadDelete,
+  );
   const [deleting, setDeleting] = useState(false);
   // Closing an unused side chat deletes it, which would leave the link unreadable.
   const canAddToChat = shell !== null && shell.latestUserMessageAt !== null;
@@ -125,7 +129,12 @@ export default function SideThreadPane(props: {
     setDeleting(true);
     const result = await deleteThread({
       environmentId: parentRef.environmentId,
-      input: { threadId },
+      input: {
+        threadId,
+        ...(deleteScratchFilesOnThreadDelete && isScratchThread(threadRef)
+          ? { deleteScratchDirectory: true }
+          : {}),
+      },
     });
     setDeleting(false);
     if (result._tag === "Success") {

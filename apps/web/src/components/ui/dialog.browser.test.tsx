@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { requestConfirmDialog, resetConfirmDialogForTests } from "~/confirmDialog";
-import { confirmThreadDeletion } from "~/confirmThreadDeletion";
 import { createLocalApi } from "~/localApi";
 import { act, render } from "../../../test/render";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
@@ -18,38 +17,21 @@ import {
 } from "./dialog";
 
 describe("thread deletion confirmation", () => {
-  it.each([
-    { scratch: true, checked: false },
-    { scratch: true, checked: true },
-    { scratch: false, checked: false },
-  ])("only opts in for a checked Scratch confirmation (%j)", async ({ scratch, checked }) => {
+  it("confirms deletion without offering a file cleanup checkbox", async () => {
     resetConfirmDialogForTests();
     await using _screen = await render(<ConfirmDialogHost />);
-    let confirmation: ReturnType<typeof confirmThreadDeletion> | undefined;
+    let confirmation: Promise<boolean> | undefined;
     await act(() => {
-      confirmation = confirmThreadDeletion(createLocalApi(), "Delete thread?", scratch);
+      confirmation = createLocalApi().dialogs.confirm("Delete thread?", {
+        variant: "destructive",
+      });
     });
-    const checkbox = page.getByRole("checkbox", {
-      name: "Also delete generated files in the scratch folder",
-    });
-    if (scratch) {
-      await expect.element(checkbox).toBeVisible();
-      await expect.element(checkbox).not.toBeChecked();
-      if (checked) {
-        await act(() => (checkbox.element() as HTMLElement).focus());
-        await userEvent.keyboard(" ");
-      }
-    } else {
-      await expect.element(page.getByRole("alertdialog")).toBeVisible();
-      await expect.element(checkbox).not.toBeInTheDocument();
-    }
+    await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();
     const confirm = page.getByRole("button", { name: "Confirm", exact: true });
     await act(() => (confirm.element() as HTMLElement).focus());
     await userEvent.keyboard("{Enter}");
-    await expect(confirmation).resolves.toMatchObject({
-      _tag: "Success",
-      value: { deleteScratchDirectory: checked },
-    });
+    await expect(confirmation).resolves.toBe(true);
   });
 });
 
