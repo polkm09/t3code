@@ -137,6 +137,23 @@ describe("ClientSettings terminal close confirmation", () => {
   });
 });
 
+describe("ClientSettings scratch file cleanup on thread deletion", () => {
+  it("defaults to keeping files and leaves older patches unchanged", () => {
+    expect(
+      decodeClientSettings({ confirmThreadDelete: false }).deleteScratchFilesOnThreadDelete,
+    ).toBe(false);
+    expect(decodeClientSettingsPatch({ confirmThreadDelete: false })).toEqual({
+      confirmThreadDelete: false,
+    });
+  });
+
+  it.each([true, false])("persists an explicit cleanup preference of %s", (enabled) => {
+    const patch = { deleteScratchFilesOnThreadDelete: enabled };
+    expect(decodeClientSettingsPatch(patch)).toEqual(patch);
+    expect(encodeClientSettings(decodeClientSettings(patch))).toMatchObject(patch);
+  });
+});
+
 describe("ServerSettings usage price overrides", () => {
   const prices = { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 };
 

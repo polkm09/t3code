@@ -301,6 +301,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.confirmThreadDelete !== DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete
       ? [gt("Delete confirmation")]
       : []),
+    ...(settings.deleteScratchFilesOnThreadDelete !==
+    DEFAULT_UNIFIED_SETTINGS.deleteScratchFilesOnThreadDelete
+      ? [gt("Delete scratch files on thread delete")]
+      : []),
     ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit ? [gt("Quit shortcut")] : []),
     ...(isTextGenerationModelDirty ? [gt("Text generation model")] : []),
     ...(settings.threadTitleInstructions !== DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions
@@ -416,6 +420,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
+      deleteScratchFilesOnThreadDelete: DEFAULT_UNIFIED_SETTINGS.deleteScratchFilesOnThreadDelete,
       confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
@@ -718,6 +723,38 @@ export function GeneralSettingsPanel() {
                 updateSettings({ confirmThreadDelete: Boolean(checked) })
               }
               aria-label={gt("Confirm thread deletion")}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("delete-scratch-files")}
+          description={
+            <T>
+              Only applies to No project threads. Also delete generated files in the scratch folder
+              when deleting a thread. Normal project folders are never touched.
+            </T>
+          }
+          resetAction={
+            settings.deleteScratchFilesOnThreadDelete !==
+            DEFAULT_UNIFIED_SETTINGS.deleteScratchFilesOnThreadDelete ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset scratch file deletion to default")}
+                onClick={() =>
+                  updateSettings({
+                    deleteScratchFilesOnThreadDelete:
+                      DEFAULT_UNIFIED_SETTINGS.deleteScratchFilesOnThreadDelete,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.deleteScratchFilesOnThreadDelete}
+              onCheckedChange={(checked) =>
+                updateSettings({ deleteScratchFilesOnThreadDelete: checked })
+              }
+              aria-label={gt("Delete scratch files on thread delete")}
             />
           }
         />

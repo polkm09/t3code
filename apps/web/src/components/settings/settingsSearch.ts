@@ -941,6 +941,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("ask before thread chat history")],
   },
   {
+    id: "delete-scratch-files",
+    title: msg("Delete scratch files on thread delete"),
+    to: "/settings/general",
+    searchTerms: [msg("no project scratch folder generated files cleanup")],
+  },
+  {
     id: "terminal-close-confirmation",
     title: msg("Terminal close confirmation"),
     to: "/settings/general",

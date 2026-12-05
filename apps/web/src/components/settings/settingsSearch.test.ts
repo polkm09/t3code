@@ -71,6 +71,12 @@ describe("searchSettings", () => {
     }
   });
 
+  it("finds scratch file cleanup in the General settings", () => {
+    expect(searchSettings("no project generated files")).toContainEqual(
+      expect.objectContaining({ id: "delete-scratch-files", to: "/settings/general" }),
+    );
+  });
+
   it("shows the Secrets page in nav and search only when an environment enables secret providers", () => {
     const availability = {
       hasCloudPublicConfig: false,

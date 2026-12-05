@@ -1,4 +1,3 @@
-import { confirmThreadDeletion } from "../confirmThreadDeletion";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   parseScopedThreadKey,
@@ -14,6 +13,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  type ProjectId,
   type ScopedThreadRef,
   ThreadId,
   sessionGrantsScope,
@@ -285,15 +285,12 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   );
 }
 
-export function isScratchThread(threadRef: ScopedThreadRef): boolean {
-  const thread = readThreadShell(threadRef);
+export function isScratchThread(threadRef: ScopedThreadRef, knownProjectId?: ProjectId): boolean {
+  const projectId = readThreadShell(threadRef)?.projectId ?? knownProjectId;
+  if (projectId === undefined) return false;
+  const project = readProject(scopeProjectRef(threadRef.environmentId, projectId));
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
-  if (!thread || !config) return false;
-  const project = readProject({
-    environmentId: threadRef.environmentId,
-    projectId: thread.projectId,
-  });
-  return project !== null && isScratchProject(project, config.scratchWorkspaceRoot);
+  return project !== null && isScratchProject(project, config?.scratchWorkspaceRoot);
 }
 
 function threadOperationFailure(target: ScopedThreadRef) {
@@ -378,6 +375,9 @@ export function useThreadActions() {
   });
   const sidebarThreadSortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
+  const deleteScratchFilesOnThreadDelete = useClientSettings(
+    (settings) => settings.deleteScratchFilesOnThreadDelete,
+  );
   const confirmThreadUnpin = useClientSettings((settings) => settings.confirmThreadUnpin);
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
   const clearProjectDraftThreadById = useComposerDraftStore(
@@ -1043,24 +1043,26 @@ export function useThreadActions() {
     );
   };
 
-  const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
+  const confirmAndDeleteThread = async (
+    target: ScopedThreadRef,
+    knownThread?: { title: string; projectId: ProjectId },
+  ) => {
     const permissionFailure = threadOperationFailure(target);
     if (permissionFailure) return permissionFailure;
-    const localApi = readLocalApi();
-    const resolved = resolveThreadTarget(target);
-
-    let deleteScratchDirectory = false;
-    if (confirmThreadDelete && localApi) {
-      const title = resolved?.thread.title ?? knownTitle ?? null;
-      const confirmationResult = await confirmThreadDeletion(
-        localApi,
-        [
-          title === null
-            ? m(msg('Delete thread "this thread"?'))
-            : m(msg('Delete thread "{title}"?', { title })),
-          m(msg("This permanently clears conversation history for this thread.")),
-        ].join("\n"),
-        isScratchThread(target),
+    if (confirmThreadDelete) {
+      const localApi = readLocalApi();
+      if (!localApi) return AsyncResult.success(undefined);
+      const title = readThreadShell(target)?.title ?? knownThread?.title ?? null;
+      const confirmationResult = await settlePromise(() =>
+        localApi.dialogs.confirm(
+          [
+            title === null
+              ? m(msg('Delete thread "this thread"?'))
+              : m(msg('Delete thread "{title}"?', { title })),
+            m(msg("This permanently clears conversation history for this thread.")),
+          ].join("\n"),
+          { variant: "destructive" },
+        ),
       );
       if (confirmationResult._tag === "Failure") {
         return confirmationResult;
@@ -1068,10 +1070,11 @@ export function useThreadActions() {
       if (!confirmationResult.value) {
         return AsyncResult.success(undefined);
       }
-      deleteScratchDirectory = confirmationResult.value.deleteScratchDirectory;
     }
 
-    return deleteThread(target, { deleteScratchDirectory });
+    return deleteScratchFilesOnThreadDelete && isScratchThread(target, knownThread?.projectId)
+      ? deleteThread(target, { deleteScratchDirectory: true })
+      : deleteThread(target);
   };
 
   return {

@@ -1,4 +1,3 @@
-import { confirmThreadDeletion } from "../confirmThreadDeletion";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
@@ -101,6 +100,9 @@ export function useThreadActionMenu(input: {
   });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
+  const deleteScratchFilesOnThreadDelete = useClientSettings(
+    (s) => s.deleteScratchFilesOnThreadDelete,
+  );
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
@@ -342,20 +344,22 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "delete": {
-          let deleteScratchDirectory = false;
           if (confirmThreadDelete) {
-            const confirmed = await confirmThreadDeletion(
-              api,
-              [
-                m(msg('Delete thread "{title}"?', { title: thread.title })),
-                m(msg("This permanently clears conversation history for this thread.")),
-              ].join("\n"),
-              isScratchThread(threadRef),
+            const confirmed = await settlePromise(() =>
+              api.dialogs.confirm(
+                [
+                  m(msg('Delete thread "{title}"?', { title: thread.title })),
+                  m(msg("This permanently clears conversation history for this thread.")),
+                ].join("\n"),
+                { variant: "destructive" },
+              ),
             );
             if (confirmed._tag === "Failure" || !confirmed.value) return;
-            deleteScratchDirectory = confirmed.value.deleteScratchDirectory;
           }
-          const deleted = await deleteThread(threadRef, { deleteScratchDirectory });
+          const deleted =
+            deleteScratchFilesOnThreadDelete && isScratchThread(threadRef)
+              ? await deleteThread(threadRef, { deleteScratchDirectory: true })
+              : await deleteThread(threadRef);
           if (
             deleted._tag === "Failure" &&
             !isAtomCommandInterrupted(deleted) &&

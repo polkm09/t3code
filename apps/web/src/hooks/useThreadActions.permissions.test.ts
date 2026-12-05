@@ -24,7 +24,8 @@ function deferred<T>() {
 }
 
 const state = vi.hoisted(() => ({
-  serverConfig: { shellThreadFamilies: false },
+  serverConfig: { shellThreadFamilies: false, scratchWorkspaceRoot: "/scratch" },
+  clientSettings: { confirmThreadDelete: true, deleteScratchFilesOnThreadDelete: false },
   familyLookupFails: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
@@ -143,7 +144,9 @@ vi.mock("../state/entities", () => ({
     state.threads
       .filter((thread) => thread.environmentId === environmentId)
       .map((thread) => ({ environmentId, threadId: thread.id })),
-  readProject: () => ({ workspaceRoot: "/project" }),
+  readProject: ({ projectId }: { projectId: ProjectId }) => ({
+    workspaceRoot: projectId === "scratch" ? "/scratch" : "/project",
+  }),
   readDelegatedUnderParent: () => new Set(),
 }));
 vi.mock("../components/Sidebar.logic", () => ({
@@ -197,7 +200,7 @@ vi.mock("./useSettings", () => ({
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       sidebarThreadSortOrder: "createdAt",
-      confirmThreadDelete: true,
+      ...state.clientSettings,
       confirmThreadUnpin: true,
     }),
 }));
@@ -284,6 +287,7 @@ beforeEach(() => {
   ];
   state.requests = [];
   state.localEffects = [];
+  state.clientSettings = { confirmThreadDelete: true, deleteScratchFilesOnThreadDelete: false };
   state.confirm.mockReset().mockResolvedValue(true);
   state.toasts = [];
   state.afterRequest = undefined;
@@ -351,13 +355,50 @@ describe("thread action permissions", () => {
     state.threads = [];
     state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
     state.confirm.mockResolvedValue(false);
-    await useThreadActions().confirmAndDeleteThread(target, "Archived release notes");
+    await useThreadActions().confirmAndDeleteThread(target, {
+      title: "Archived release notes",
+      projectId: ProjectId.make("project"),
+    });
     expect(state.confirm).toHaveBeenCalledWith(
       expect.stringContaining('Delete thread "Archived release notes"?'),
       { variant: "destructive" },
     );
     expect(state.requests).toEqual([]);
   });
+
+  it.each([
+    { project: "scratch", confirmDelete: true, cleanup: true, expected: true },
+    { project: "scratch", confirmDelete: false, cleanup: true, expected: true },
+    { project: "scratch", confirmDelete: false, cleanup: false, expected: false },
+    { project: "project", confirmDelete: false, cleanup: true, expected: false },
+  ])(
+    "deletes an archived $project thread with scratch cleanup=$cleanup and confirmation=$confirmDelete",
+    async ({ project, confirmDelete, cleanup, expected }) => {
+      state.threads = [];
+      state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+      state.clientSettings = {
+        confirmThreadDelete: confirmDelete,
+        deleteScratchFilesOnThreadDelete: cleanup,
+      };
+      const result = await useThreadActions().confirmAndDeleteThread(target, {
+        title: "Archived thread",
+        projectId: ProjectId.make(project),
+      });
+
+      expect(result._tag).toBe("Success");
+      expect(state.confirm).toHaveBeenCalledTimes(confirmDelete ? 1 : 0);
+      expect(state.requests).toEqual([
+        {
+          action: "delete",
+          environmentId: target.environmentId,
+          input: {
+            threadId: target.threadId,
+            ...(expected ? { deleteScratchDirectory: true } : {}),
+          },
+        },
+      ]);
+    },
+  );
 
   it("deletes an archived thread only with its own environment's grant", async () => {
     state.serverConfig.shellThreadFamilies = true;
