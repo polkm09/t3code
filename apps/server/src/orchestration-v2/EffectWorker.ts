@@ -20,6 +20,7 @@ import {
   orchestrationEffectQueueWait,
 } from "../observability/Metrics.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
+import { ScratchDirectoryCleanup } from "./ScratchDirectoryCleanup.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -108,6 +109,7 @@ export const layerExecutor: Layer.Layer<
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
+    const cleanupScratchDirectory = yield* ScratchDirectoryCleanup;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -683,7 +685,12 @@ export const layerExecutor: Layer.Layer<
             );
           }
           case "thread-content.purge":
-            return projectionMaintenance.purgeDeletedThread(effect.threadId).pipe(
+            return (
+              effect.request.deleteScratchDirectory === true
+                ? cleanupScratchDirectory(effect.threadId)
+                : Effect.void
+            ).pipe(
+              Effect.andThen(projectionMaintenance.purgeDeletedThread(effect.threadId)),
               Effect.asVoid,
               Effect.mapError(
                 (cause) =>

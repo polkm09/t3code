@@ -14,6 +14,7 @@ import {
 import {
   latestProviderTurnForAttempt,
   OrchestrationV2CheckpointFileSummary,
+  OrchestrationV2Command,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -27,6 +28,16 @@ import {
   OrchestrationV2TurnItemJson,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
+
+it("decodes thread deletion requests from legacy and opt-in clients", () => {
+  const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+  const legacy = { type: "thread.delete", commandId: "delete-command", threadId: "thread" };
+  expect(decode(legacy)).toEqual(legacy);
+  for (const deleteScratchDirectory of [false, true]) {
+    const request = { ...legacy, deleteScratchDirectory };
+    expect(decode(request)).toEqual(request);
+  }
+});
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 

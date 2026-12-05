@@ -1,6 +1,10 @@
 import appCss from "../index.css?inline";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import * as shelfHooks from "../state/olderSettledShelf";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -13,13 +17,16 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
+import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
+import { resetConfirmDialogForTests } from "../confirmDialog";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
+import * as threadActions from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
@@ -27,10 +34,13 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { useProjects, useServerConfigs, useQuietThreadShells } from "../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { useThreadSelectionStore } from "../threadSelectionStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
+import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
@@ -43,6 +53,7 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
+vi.mock("../hooks/useThreadActions", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
@@ -572,5 +583,200 @@ describe("sidebar settled pagination", () => {
     const loadedRows = screen.container.querySelectorAll("[data-thread-item]").length;
     await act(() => moreButton.click());
     expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
+  });
+});
+
+describe("sidebar scratch thread deletion", () => {
+  it("passes deleteScratchDirectory only for scratch threads on checked bulk delete", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    stack.defer(() => useThreadSelectionStore.getState().clearSelection());
+    resetConfirmDialogForTests();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, confirmThreadDelete: true });
+
+    const scratchProject: Project = {
+      ...project("scratch"),
+      workspaceRoot: "/tmp/scratch",
+    };
+    const normalProject = project("normal");
+    const scratchThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+      id: ThreadId.make("thread-scratch"),
+      title: "Scratch Thread",
+    });
+    const normalThread = makeThreadFixture({
+      environmentId: normalProject.environmentId,
+      projectId: normalProject.id,
+      id: ThreadId.make("thread-normal"),
+      title: "Normal Thread",
+    });
+    const deleteCommand = vi.fn().mockResolvedValue(AsyncResult.success({}));
+    const otherCommand = vi.fn().mockResolvedValue(AsyncResult.success({}));
+    using _orch = vi
+      .mocked(useOrchestrationCommand)
+      .mockImplementation(((command: unknown) =>
+        command === threadEnvironment.delete
+          ? deleteCommand
+          : otherCommand) as typeof useOrchestrationCommand);
+    using _scope = vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    using _scratchSpy = vi
+      .mocked(threadActions.isScratchThread)
+      .mockImplementation((ref) => ref.threadId === scratchThread.id);
+    const show = vi.fn().mockResolvedValue("delete");
+    vi.mocked(readLocalApi).mockReturnValue({
+      contextMenu: { show },
+      dialogs: { confirm: vi.fn().mockResolvedValue(true) },
+    } as unknown as LocalApi);
+    vi.mocked(useProjects).mockReturnValue([scratchProject, normalProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([scratchThread, normalThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({
+      kind: "server",
+      threadRef: scopeThreadRef(normalThread.environmentId, normalThread.id),
+    });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(normalProject.environmentId, normalProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: scopeThreadRef(normalThread.environmentId, normalThread.id),
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          scratchProject.environmentId,
+          {
+            scratchWorkspaceRoot: "/tmp/scratch",
+            shellThreadFamilies: false,
+            environment: { capabilities: {} },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    useThreadSelectionStore.setState({
+      selectedThreadKeys: new Set([
+        scopedThreadKey(scopeThreadRef(scratchThread.environmentId, scratchThread.id)),
+        scopedThreadKey(scopeThreadRef(normalThread.environmentId, normalThread.id)),
+      ]),
+    });
+
+    await using screen = await render(
+      <>
+        <ConfirmDialogHost />
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </>,
+    );
+
+    const scratchRow = screen.getByText("Scratch Thread").first();
+    await expect.element(scratchRow).toBeInTheDocument();
+    await userEvent.click(scratchRow, { button: "right" });
+
+    const checkbox = page.getByRole("checkbox", {
+      name: "Also delete generated files in the scratch folder",
+    });
+    await expect.element(checkbox).toBeVisible();
+    await expect.element(checkbox).not.toBeChecked();
+    await act(() => (checkbox.element() as HTMLElement).focus());
+    await userEvent.keyboard(" ");
+    const confirm = page.getByRole("button", { name: "Confirm", exact: true });
+    await act(() => (confirm.element() as HTMLElement).focus());
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(2));
+    const inputs = deleteCommand.mock.calls.map(
+      (call) => (call[0] as { input: Record<string, unknown> }).input,
+    );
+    expect(inputs).toEqual([
+      { threadId: scratchThread.id, deleteScratchDirectory: true },
+      { threadId: normalThread.id },
+    ]);
+  });
+
+  it("omits deleteScratchDirectory when direct delete skips confirmation", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    stack.defer(() => useThreadSelectionStore.getState().clearSelection());
+    resetConfirmDialogForTests();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, confirmThreadDelete: false });
+
+    const scratchProject: Project = {
+      ...project("scratch"),
+      workspaceRoot: "/tmp/scratch",
+    };
+    const scratchThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+      id: ThreadId.make("thread-scratch-direct"),
+      title: "Scratch Direct Thread",
+    });
+    const deleteCommand = vi.fn().mockResolvedValue(AsyncResult.success({}));
+    const otherCommand = vi.fn().mockResolvedValue(AsyncResult.success({}));
+    using _orch = vi
+      .mocked(useOrchestrationCommand)
+      .mockImplementation(((command: unknown) =>
+        command === threadEnvironment.delete
+          ? deleteCommand
+          : otherCommand) as typeof useOrchestrationCommand);
+    using _scope = vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    using _scratchSpy = vi.mocked(threadActions.isScratchThread).mockReturnValue(true);
+    const show = vi.fn().mockResolvedValue("delete");
+    vi.mocked(readLocalApi).mockReturnValue({
+      contextMenu: { show },
+      dialogs: { confirm: vi.fn().mockResolvedValue(true) },
+    } as unknown as LocalApi);
+    vi.mocked(useProjects).mockReturnValue([scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([scratchThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({
+      kind: "server",
+      threadRef: scopeThreadRef(scratchThread.environmentId, scratchThread.id),
+    });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(scratchProject.environmentId, scratchProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: scopeThreadRef(scratchThread.environmentId, scratchThread.id),
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          scratchProject.environmentId,
+          {
+            scratchWorkspaceRoot: "/tmp/scratch",
+            shellThreadFamilies: false,
+            environment: { capabilities: {} },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+
+    await using screen = await render(
+      <>
+        <ConfirmDialogHost />
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </>,
+    );
+
+    const scratchRow = screen.getByText("Scratch Direct Thread").first();
+    await expect.element(scratchRow).toBeInTheDocument();
+    await userEvent.click(scratchRow, { button: "right" });
+
+    await vi.waitFor(() => expect(deleteCommand).toHaveBeenCalledTimes(1));
+    const input = (
+      deleteCommand.mock.calls[0]?.[0] as { input?: Record<string, unknown> } | undefined
+    )?.input;
+    expect(input).toEqual({ threadId: scratchThread.id });
+    expect(input).not.toHaveProperty("deleteScratchDirectory");
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
   });
 });

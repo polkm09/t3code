@@ -16144,6 +16144,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(yield* Effect.forEach(sideChatIds, (threadId) =>
             planDeletion({
               ...command,
+              deleteScratchDirectory: false,
               commandId: CommandId.make(`${command.commandId}:side-chat:${threadId}`),
               threadId,
             }),

@@ -42,6 +42,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import { providerEventLogThreadSegment } from "./provider/EventNdjsonLogger.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -2002,6 +2003,192 @@ const make = Effect.gen(function* () {
     return removed;
   });
 
+  const cleanProviderCaches = Effect.fn("StorageCleanup.cleanProviderCaches")(function* (
+    days: number,
+    now: number,
+    removed: { files: number; bytes: number },
+  ) {
+    const rows = yield* sql<{ id: string | null }>`
+      SELECT thread_id AS id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+      UNION
+      SELECT p.provider_session_id FROM orchestration_v2_projection_provider_threads p
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
+      WHERE t.deleted_at IS NULL
+      UNION
+      SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+      FROM orchestration_v2_projection_provider_threads p
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
+      WHERE t.deleted_at IS NULL
+      UNION
+      SELECT json_extract(a.payload_json, '$.nativeThreadId')
+      FROM orchestration_v2_projection_run_attempts a
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id
+      WHERE t.deleted_at IS NULL
+    `.pipe(NodeSqliteClient.readOnly);
+    const protectedNames = new Set<string>();
+    const protectedLogSegments = new Set<string>();
+    for (const { id } of rows) {
+      if (typeof id === "string") {
+        protectedLogSegments.add(providerEventLogThreadSegment(id).toLowerCase());
+        protectedNames.add(id.toLowerCase());
+        protectedNames.add(encodeURIComponent(id).toLowerCase());
+      }
+    }
+    const missing = (error: PlatformError) => error.reason._tag === "NotFound";
+    const lstat = (target: string) =>
+      fs.lstat(target).pipe(Effect.catchIf(missing, () => Effect.succeed(null)));
+    const stateRoot = yield* fs.realPath(config.stateDir);
+    const children = Effect.fn("StorageCleanup.providerCacheChildren")(function* (
+      directory: string,
+    ) {
+      if (!inside(stateRoot, directory) || (yield* lstat(directory))?.type !== "Directory")
+        return [];
+      if ((yield* fs.realPath(directory)) !== directory) return [];
+      return yield* fs.readDirectory(directory);
+    });
+    const cutoff = now - days * DAY_MS;
+    const protectedPathName = (name: string) =>
+      name.startsWith(".") ||
+      /(?:auth|credential|token|keychain|secret|login|account|password|key|config|mcp|skills|plugins|builtin)/i.test(
+        name,
+      ) ||
+      /\.(?:db|sqlite\d*)(?:$|[-.])/i.test(name);
+    const protectedSessionName = (name: string) => {
+      if (protectedNames.has(name)) return true;
+      const dot = name.lastIndexOf(".");
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      if (protectedNames.has(stem)) return true;
+      // Codex rollout transcripts are named `rollout-<timestamp>-<sessionId>.jsonl`.
+      const codexRollout = /^rollout-\d{4}-\d{2}-\d{2}t\d{2}-\d{2}-\d{2}(?:\.\d+)?z?-(.+)$/i.exec(
+        stem,
+      );
+      return codexRollout !== null && protectedNames.has(codexRollout[1]!);
+    };
+    const safeSize = Effect.fn("StorageCleanup.providerCacheSize")(function* (
+      target: string,
+    ): Effect.fn.Return<number | null, PlatformError> {
+      const name = path.basename(target).toLowerCase();
+      if (protectedPathName(name) || protectedSessionName(name)) return null;
+      const stat = yield* lstat(target);
+      if (!stat || (Option.getOrNull(stat.mtime)?.getTime() ?? now) >= cutoff) return null;
+      if (stat.type !== "File" && stat.type !== "Directory") return null;
+      if ((yield* fs.realPath(target)) !== target) return null;
+      if (stat.type === "File") return Number(stat.size);
+      let bytes = 0;
+      for (const child of yield* children(target)) {
+        const size = yield* safeSize(path.join(target, child));
+        if (size === null) return null;
+        bytes += size;
+      }
+      return bytes;
+    });
+    const cleanEntry = Effect.fn("StorageCleanup.cleanProviderCacheEntry")(function* (
+      target: string,
+    ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {
+      const bytes = yield* safeSize(target);
+      if (bytes !== null) {
+        yield* remove(target, bytes, true);
+        return;
+      }
+      const name = path.basename(target).toLowerCase();
+      if (protectedPathName(name) || protectedSessionName(name)) return;
+      const stat = yield* lstat(target);
+      if (stat?.type !== "Directory") return;
+      if ((yield* fs.realPath(target)) !== target) return;
+      for (const child of yield* children(target)) {
+        yield* cleanEntry(path.join(target, child));
+      }
+    });
+    const remove = Effect.fn("StorageCleanup.removeProviderCache")(function* (
+      target: string,
+      bytes: number,
+      recursive: boolean,
+    ) {
+      if ((yield* settingsService.getSettings).storageCleanup.providerCacheAfterDays !== days)
+        return;
+      if ((yield* fs.realPath(target)) !== target) return;
+      yield* fs.remove(target, { recursive });
+      removed.files++;
+      removed.bytes += bytes;
+    });
+    const logs = path.join(stateRoot, "logs", "provider");
+    for (const name of yield* children(logs)) {
+      const match = /^events\.(.+)\.log$/.exec(name);
+      if (!match || match[1] === "_global" || protectedLogSegments.has(match[1]!.toLowerCase()))
+        continue;
+      const target = path.join(logs, name);
+      const stat = yield* lstat(target);
+      if (stat?.type === "File" && (Option.getOrNull(stat.mtime)?.getTime() ?? now) < cutoff) {
+        yield* remove(target, Number(stat.size), false);
+      }
+    }
+    const roots = path.join(stateRoot, "providers");
+    for (const driver of yield* children(roots)) {
+      if (protectedPathName(driver)) continue;
+      const driverRoot = path.join(roots, driver);
+      for (const instance of yield* children(driverRoot)) {
+        if (protectedPathName(instance)) continue;
+        const instanceRoot = path.join(driverRoot, instance);
+        const cacheRoots = ["", "shadow"];
+        if (driver === "antigravity") cacheRoots.push("antigravity-acp", "antigravity-cli");
+        for (const subdirectory of cacheRoots) {
+          const root = path.join(instanceRoot, subdirectory);
+          if ((yield* lstat(root))?.type !== "Directory" || (yield* fs.realPath(root)) !== root)
+            continue;
+          for (const cache of [
+            "sessions",
+            "conversations",
+            "brain",
+            "log",
+            "logs",
+            "cache",
+            "tmp",
+          ]) {
+            const directory = path.join(root, cache);
+            for (const name of yield* children(directory)) {
+              yield* cleanEntry(path.join(directory, name));
+            }
+          }
+        }
+      }
+    }
+  });
+
+  const compactDatabase = Effect.fn("StorageCleanup.compactDatabase")(function* () {
+    const walPath = config.dbPath + "-wal";
+    const fileBytes = (filename: string) =>
+      fs.stat(filename).pipe(
+        Effect.map((stat) => Number(stat.size)),
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed(0),
+        ),
+      );
+
+    const databaseBytes = yield* fileBytes(config.dbPath);
+    if (databaseBytes === 0) return 0;
+    const walBytes = yield* fileBytes(walPath);
+    const [free] = yield* sql<{ freelist_count: number }>`PRAGMA freelist_count`;
+    const freelistCount = free?.freelist_count ?? 0;
+    if (freelistCount === 0 && walBytes === 0) return 0;
+
+    const checkpoint = sql<{ busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
+    const [beforeVacuum] = yield* checkpoint;
+    if (beforeVacuum?.busy) {
+      yield* Effect.logWarning("database checkpoint skipped because SQLite is busy");
+      return 0;
+    }
+    if (freelistCount > 0) {
+      yield* sql`VACUUM`;
+      const [afterVacuum] = yield* checkpoint;
+      if (afterVacuum?.busy) {
+        yield* Effect.logWarning("database checkpoint after VACUUM skipped because SQLite is busy");
+      }
+    }
+    const after = (yield* fileBytes(config.dbPath)) + (yield* fileBytes(walPath));
+    return Math.max(0, databaseBytes + walBytes - after);
+  });
+
   const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
   const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
     // Forks display their source history even after its thread is deleted. Keep
@@ -2300,8 +2487,36 @@ const make = Effect.gen(function* () {
         ),
       );
     }
+    if (settings.providerCacheAfterDays !== null) {
+      const removed = { files: 0, bytes: 0 };
+      const error = yield* cleanProviderCaches(settings.providerCacheAfterDays, now, removed).pipe(
+        Effect.as(null),
+        Effect.catch((cause) =>
+          Effect.logWarning("provider cache cleanup failed", { cause }).pipe(Effect.as(cause)),
+        ),
+      );
+      entries.push({
+        kind: "logs",
+        outcome: error ? "failed" : removed.files > 0 ? "removed" : "kept",
+        reason: error
+          ? cleanupFailureReason(error)
+          : `Removed ${removed.files} expired provider cache entries`,
+        path: null,
+        projectPath: null,
+        threadId: null,
+        threadTitle: null,
+        bytes: removed.bytes,
+        files: removed.files,
+      });
+    }
     const counts = { removed: 0, kept: 0, failed: 0 };
-    let bytesFreed = 0;
+    let bytesFreed = (yield* settingsService.getSettings).storageCleanup.compactDatabase
+      ? yield* compactDatabase().pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("database compaction skipped", { cause }).pipe(Effect.as(0)),
+          ),
+        )
+      : 0;
     for (const entry of entries) {
       counts[entry.outcome]++;
       if (entry.outcome !== "kept") bytesFreed += entry.bytes ?? 0;

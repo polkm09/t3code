@@ -1,3 +1,4 @@
+import { confirmThreadDeletion } from "../confirmThreadDeletion";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m } from "../i18n/messages";
@@ -127,6 +128,7 @@ import {
 } from "../threadSelectionStore";
 import {
   canTurnThreadIntoProject,
+  isScratchThread,
   useAcknowledgeThreadWoke,
   useThreadActions,
 } from "../hooks/useThreadActions";
@@ -2561,19 +2563,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value !== "delete") return;
+      let deleteScratchDirectory = false;
+      const scratchThreadKeys = new Set(
+        threadKeys.filter((key) => {
+          const thread = threadByKeyRef.current.get(key);
+          return (
+            thread !== undefined && isScratchThread(scopeThreadRef(thread.environmentId, thread.id))
+          );
+        }),
+      );
       if (confirmThreadDelete) {
-        const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(
-            [
-              gt("{count, plural, one {Delete {count} thread?} other {Delete {count} threads?}}", {
-                count,
-              }),
-              gt("This permanently clears conversation history for these threads."),
-            ].join("\n"),
-            { variant: "destructive" },
-          ),
+        const confirmed = await confirmThreadDeletion(
+          api,
+          [
+            gt("{count, plural, one {Delete {count} thread?} other {Delete {count} threads?}}", {
+              count,
+            }),
+            gt("This permanently clears conversation history for these threads."),
+          ].join("\n"),
+          scratchThreadKeys.size > 0,
         );
         if (confirmed._tag === "Failure" || !confirmed.value) return;
+        deleteScratchDirectory = confirmed.value.deleteScratchDirectory;
       }
       if (
         !checkThreadOperations(
@@ -2591,6 +2602,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           if (!thread) return null;
           return deleteThread(scopeThreadRef(thread.environmentId, thread.id), {
             deletedThreadKeys,
+            deleteScratchDirectory: deleteScratchDirectory && scratchThreadKeys.has(threadKey),
           });
         },
       });
@@ -2944,19 +2956,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "delete": {
+            let deleteScratchDirectory = false;
             if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
-                  [
-                    gt('Delete thread "{title}"?', { title: thread.title }),
-                    gt("This permanently clears conversation history for this thread."),
-                  ].join("\n"),
-                  { variant: "destructive" },
-                ),
+              const confirmed = await confirmThreadDeletion(
+                api,
+                [
+                  gt('Delete thread "{title}"?', { title: thread.title }),
+                  gt("This permanently clears conversation history for this thread."),
+                ].join("\n"),
+                isScratchThread(threadRef),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
+              deleteScratchDirectory = confirmed.value.deleteScratchDirectory;
             }
-            const result = await deleteThread(threadRef);
+            const result = await deleteThread(threadRef, { deleteScratchDirectory });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(

@@ -108,6 +108,8 @@ function setup() {
       worktreeUnchanged: false,
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
+      providerCacheAfterDays: null,
+      compactDatabase: false,
     },
     projectSettingsOverrides: {},
   };
@@ -158,6 +160,36 @@ it("keeps cleanup disabled when settled retention and all other rules are off", 
   await act(async () => button.click());
   expect(state.run).not.toHaveBeenCalled();
 });
+
+it("defaults both new rules to off and saves changes from their controls", async () => {
+  setup();
+  await using screen = await render(panel());
+  const provider = screen.getByRole("switch", { name: "Delete old provider caches" });
+  const database = screen.getByRole("switch", { name: "Compact database" });
+  await expect.element(provider).not.toBeChecked();
+  await expect.element(database).not.toBeChecked();
+
+  await userEvent.click(provider);
+  await userEvent.fill(screen.getByLabelText("Delete old provider caches in days"), "14");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(database);
+
+  expect(saves()).toEqual([{ providerCacheAfterDays: 14 }, { compactDatabase: true }]);
+});
+
+it.each([{ providerCacheAfterDays: 14 }, { compactDatabase: true }])(
+  "enables manual cleanup with only %j saved",
+  async (rule) => {
+    setup();
+    state.settings = {
+      ...state.settings,
+      storageCleanup: { ...state.settings.storageCleanup, ...rule },
+    };
+    state.targets = state.targets.map((target) => ({ ...target, settings: state.settings }));
+    await using screen = await render(panel());
+    expect(deleteButton(screen.container).disabled).toBe(false);
+  },
+);
 
 const rule = "Delete old browser artifacts";
 const ruleSwitch = (screen: Screen) => screen.getByRole("switch", { name: rule });
